@@ -337,15 +337,23 @@ test("authenticated per-user and heavy-tool limits return 429 and Retry-After", 
   assert.equal(registration.status, 201);
   oauthClient = await registration.json();
   const another = await issue();
-  let status;
-  for (let i = 0; i < 41; i++) {
-    const response = await rpc("ping", {}, { token: i % 2 ? accessToken : another.access_token });
-    status = response.status;
-    if (status === 429) break;
+  // Saturate one token and probe with the other. A rate window can roll over
+  // during the burst or between the two requests, so allow for that boundary.
+  let secondStatus;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let firstStatus;
+    for (let i = 0; i < 81; i++) {
+      firstStatus = (await rpc("ping", {}, { token: accessToken })).status;
+      if (firstStatus === 429) break;
+      assert.equal(firstStatus, 200);
+    }
+    assert.equal(firstStatus, 429);
+    secondStatus = (await rpc("ping", {}, { token: another.access_token })).status;
+    if (secondStatus === 429) break;
+    assert.equal(secondStatus, 200);
   }
-  assert.equal(status, 429);
+  assert.equal(secondStatus, 429);
 });
-
 
 test("staged deployment keeps legacy MCP usable and storage reserved for the protected route", async () => {
   await mf.setOptions(runtimeOptions("staged"));
