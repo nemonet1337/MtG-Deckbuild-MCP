@@ -13,5 +13,5 @@
     "types": ["node"]
   },
   "include": ["src/**/*.ts"],
-  "exclude": ["src/worker.ts"]
+  "exclude": ["src/worker.ts", "src/worker/**/*.ts"]
 }

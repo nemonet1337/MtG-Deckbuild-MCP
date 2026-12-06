@@ -17,6 +17,7 @@ updates:
         patterns:
           - "@cloudflare/*"
           - "wrangler"
+          - "miniflare"
         update-types:
           - minor
           - patch
@@ -46,6 +47,7 @@ updates:
     ignore:
       - dependency-name: "agents"
       - dependency-name: "@modelcontextprotocol/sdk"
+      - dependency-name: "@modelcontextprotocol/server"
 
   - package-ecosystem: github-actions
     directory: /

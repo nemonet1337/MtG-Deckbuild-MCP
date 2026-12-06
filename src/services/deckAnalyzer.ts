@@ -49,10 +49,11 @@ export class DeckAnalyzerService {
     const singleton = isSingletonFormat(format);
     const total = entries.reduce((sum, entry) => sum + entry.quantity, 0);
 
+    const exact = options.lang ? undefined : await this.client.collectNamedCards(entries.map(({ name }) => name));
     const checked: AnalyzedCard[] = [];
     for (const entry of entries.slice(0, MAX_CARDS_TO_RESOLVE)) {
       try {
-        const card = await this.client.namedCard(entry.name, { lang: options.lang });
+        const card = exact?.get(entry.name.toLowerCase()) ?? await this.client.namedCard(entry.name, { lang: options.lang });
         const legality = format === "premodern" ? "manual-check" : card.legalities?.[format] ?? "unknown";
         const legalityCategory = legality === "legal" || legality === "manual-check"
           ? (legality as "legal" | "manual-check")
