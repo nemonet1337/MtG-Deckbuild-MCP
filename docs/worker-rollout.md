@@ -6,6 +6,10 @@
 
 `npm ci`、`npm run typecheck`、`npm run typecheck:worker`、`npm test`、`npm run build`、`npx wrangler deploy --dry-run` を実行する。Actions の **Typecheck** ジョブはこれらの検証を含む。GitHub リポジトリ管理者は `main` の ruleset で Pull Request を必須化し、GitHub Actions を発行元とする **Typecheck** を必須チェックに設定する。認証 PR はビルド PR をベースとしている。ビルド PR をマージした後、認証 PR のベースを `main` に切り替え、ビルド修復が差分から外れていることを確認する。squash merge の場合は必要に応じて認証コミットを新しい `main` 上に rebase する。
 
+## Durable Object の初回デプロイ
+
+Scryfall の共有ゲートウェイには `scryfall-v1` マイグレーションが必要。Cloudflare Workers Builds の PR ビルドでは依存関係インストールと `npm run build` が成功しても、既定の非本番コマンド `wrangler versions upload` は保留中のマイグレーションを適用できず失敗する。PR #87 ではこの挙動を確認済み。初回はレビューとデプロイ承認の後、`OAUTH_MODE=legacy` のまま本番の既存デプロイ経路で `npx wrangler deploy` を一度実行する。これにより共有ゲートウェイが作成され、旧接続を維持した状態で OAuth の段階移行を始められる。PR プレビューを成功させるための本番デプロイは行わない。
+
 ## OAuth の設定
 
 1. `mtg-mcp.nemonet.work/oauth/authorize` の GET と POST に適用される既存の Cloudflare Access アプリケーションと、本人だけが通過できるポリシーを確認する。アプリケーションが未準備なら Zero Trust 管理者による準備が必要。ChatGPT がサーバー間通信でアクセスする `/mcp`、`/mcp/oauth`、`/oauth/token`、`/oauth/register`、`/.well-known/*` は Access のログイン画面を経由させない。Worker がそれぞれ必要な OAuth チェックを実行する。
