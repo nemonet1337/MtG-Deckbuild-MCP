@@ -121,7 +121,7 @@ before(async () => {
   pair = await generateKeyPair("RS256", { extractable: true });
   const jwk = { ...await exportJWK(pair.publicKey), kid: "test", alg: "RS256", use: "sig" };
   const { workerOptions } = unstable_getMiniflareWorkerOptions("wrangler.jsonc");
-  runtimeOptions = (mode) => convertV4MiniflareOptions({
+  runtimeOptions = (mode, oauthBindings = {}) => convertV4MiniflareOptions({
     log: new TestLog(LogLevel.VERBOSE),
     handleStructuredLogs: (entry) => logs.push(JSON.stringify(entry)),
     workers: [{
@@ -134,7 +134,8 @@ before(async () => {
       bindings: {
         OAUTH_MODE: mode, OAUTH_ORIGIN: ORIGIN, OAUTH_GRANT_EPOCH: "test-epoch",
         ACCESS_ISSUER, ACCESS_AUDIENCE: ACCESS_AUD, ACCESS_OWNER_SUB: OWNER,
-        OAUTH_REDIRECT_URIS: REDIRECT, MCP_ALLOWED_ORIGINS: "https://allowed.example.test"
+        OAUTH_REDIRECT_URIS: REDIRECT, MCP_ALLOWED_ORIGINS: "https://allowed.example.test",
+        ...oauthBindings
       },
       kvNamespaces: { OAUTH_KV: "test-oauth", DECKS: "test-decks" },
       ratelimits: {
@@ -364,4 +365,13 @@ test("staged deployment keeps legacy MCP usable and storage reserved for the pro
   assert.equal((await rpc("tools/list")).status, 401);
   assert.equal((await request("/.well-known/oauth-protected-resource/mcp")).status, 404);
   assert.equal((await (await request("/.well-known/oauth-protected-resource")).json()).resource, RESOURCE);
+});
+
+test("staged OAuth fails closed when a required callback or owner is missing", async () => {
+  for (const binding of ["OAUTH_REDIRECT_URIS", "ACCESS_OWNER_SUB"]) {
+    await mf.setOptions(runtimeOptions("staged", { [binding]: "" }));
+    assert.equal((await rpc("ping", {}, { path: "/mcp" })).status, 200);
+    assert.equal((await rpc("ping")).status, 503);
+    assert.equal((await request("/.well-known/oauth-authorization-server")).status, 503);
+  }
 });

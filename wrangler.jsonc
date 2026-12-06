@@ -10,9 +10,14 @@
     { "pattern": "mtg-mcp.nemonet.work", "custom_domain": true }
   ],
   "vars": {
-    "OAUTH_MODE": "legacy",
-    "OAUTH_ORIGIN": "https://mtg-mcp.nemonet.work"
+    "OAUTH_MODE": "staged",
+    "OAUTH_ORIGIN": "https://mtg-mcp.nemonet.work",
+    "ACCESS_ISSUER": "https://nemosphere.cloudflareaccess.com",
+    "ACCESS_AUDIENCE": "3ce42db2c7245e1bd88c6410939624d50a16a353fc8087e2d3d9d2d29bcecac4"
   },
+  "kv_namespaces": [
+    { "binding": "OAUTH_KV", "id": "cbab1c1c30da40289576936b6c3965c0" }
+  ],
   "observability": {
     "enabled": true,
     "redact_query_string": true,

@@ -31,6 +31,69 @@ Scryfall の共有ゲートウェイには `scryfall-v1` マイグレーショ�
 
 OAuth は DCR と Authorization Code + PKCE S256 に対応する。トークンはリソース URL ごとに発行される。`/mcp/oauth` 向けに発行されたトークンは同じ URL で引き続き使える。`/mcp` に切り替える接続は別の認可を行う。Access JWT の検証には公開 JWKS を使用する。Workers OAuth Provider が発行する不透明トークンのリソース、有効期限、スコープ、検証済みの主体と発行元を Worker 側で確認する。
 
+## 本番 staged のマージ条件
+
+本番は `legacy` で稼働中。移行 PR をマージすると Workers Builds が本番へデプロイする。**正式な ChatGPT コールバック URI と検証済みの所有者 Secret が揃うまで、PR をドラフトのままにする。** `OAUTH_REDIRECT_URIS` には ChatGPT の接続設定画面に表示された URI だけを完全一致で登録する。必須値が不足していると、`staged` の OAuth ルートは 503 を返し、既存の `/mcp` は利用できる。
+
+使用する Access アプリは **MTG MCP OAuth Authorization**。対象パスは `mtg-mcp.nemonet.work/oauth/authorize`、セッションは1時間、許可ユーザーは既存ポリシーに登録された本人アカウント。既存の Access、KV、WAF、DNS の設定を維持する。
+
+### 本人の Access JWT を検証して Secret を登録する
+
+1. 本人のブラウザで `https://mtg-mcp.nemonet.work/oauth/authorize` を開き、既存の本人アカウントで Access にログインする。本番が `legacy` の間は、ログイン後に Worker が 404 を返しても、Access セッションの確認はできる。
+2. ブラウザの開発者ツールで、対象ホストの `/oauth/authorize` に送られた `CF_Authorization` Cookie の値を取得する。チームドメインのグローバルセッション Cookie ではなく、対象アプリケーションの Cookie を使用する。JWT をチャット、GitHub、外部の JWT デコーダーに貼らない。
+3. 信頼できる運用者の端末で、リポジトリに対して `npm ci` を済ませ、対象 Cloudflare アカウントへ Wrangler でログインする。リポジトリのルートで下記を実行する。JWT は非表示入力で受け付ける。署名、発行元、対象アプリの AUD、有効期限、アプリトークンの種別、本人メール、`sub` を検証し、成功した場合だけ `ACCESS_OWNER_SUB` を Wrangler の標準入力に渡す。
+
+   ```bash
+   (
+     set +x
+     set -eu
+     read -r -p "Email from the Access Allow policy: " access_owner_email
+     read -rs -p "Access application JWT: " access_app_jwt
+     printf '\n' >&2
+     verified_sub="$(
+       node --input-type=module -e '
+         import { readFileSync } from "node:fs";
+         import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
+
+         const issuer = "https://nemosphere.cloudflareaccess.com";
+         const audience = "3ce42db2c7245e1bd88c6410939624d50a16a353fc8087e2d3d9d2d29bcecac4";
+         const jwks = createRemoteJWKSet(new URL("/cdn-cgi/access/certs", issuer), {
+           timeoutDuration: 3000,
+           [customFetch]: (url, init) => fetch(url, { ...init, redirect: "manual" })
+         });
+
+         try {
+           const [email, token] = readFileSync(0, "utf8").trim().split("\n");
+           const { payload } = await jwtVerify(token, jwks, {
+             issuer, audience, algorithms: ["RS256"],
+             requiredClaims: ["sub", "exp", "iat"]
+           });
+           if (payload.type !== "app" || !email || payload.email !== email ||
+               typeof payload.sub !== "string" || !/^[^\x00-\x20\x7f]+$/.test(payload.sub)) {
+             throw new Error("Invalid owner");
+           }
+           process.stdout.write(payload.sub);
+         } catch {
+           console.error("Access application JWT verification failed.");
+           process.exitCode = 1;
+         }
+       ' <<< "$access_owner_email"$'\n'"$access_app_jwt"
+     )"
+     unset access_app_jwt access_owner_email
+     npx wrangler secret put ACCESS_OWNER_SUB --name mtg-deckbuild-mcp <<< "$verified_sub"
+     unset verified_sub
+   )
+   ```
+
+4. `npx wrangler secret list --name mtg-deckbuild-mcp` で `ACCESS_OWNER_SUB` と既存の `OAUTH_GRANT_EPOCH` の名前だけを確認する。上のコマンドは所有者 Secret を現在稼働中のバージョンに反映するため、`legacy` の間に実行する。通常の `wrangler deploy` は既存の Secret バインディングを保持する。ステージ移行の前後に両方の名前を確認し、`OAUTH_GRANT_EPOCH` の値は既存のまま保持する。
+
+### staged デプロイ後の判定
+
+- 既存の ChatGPT コネクタで `/mcp` が引き続き使える。
+- `/mcp/oauth` はトークンなしと無効トークンで 401 を返す。パス付きの RFC 9728 メタデータが `/mcp/oauth` をリソースとして示し、認可サーバーメタデータに S256 と登録先が載る。認可画面だけが Access の認証を求める。
+- 本人が Access と OAuth の同意を完了し、ChatGPT で `get_card_details` を呼び出せる。10分のアクセストークン期限後に同じコネクタで再度呼び出し、再ログイン画面を挟まず成功することを確認する。
+- 問題が起きたら前回の `legacy` 本番デプロイへ切り戻し、設定差分も PR で `legacy` に戻す。Access、KV、Secrets は保持する。実接続と更新の確認後も、`enforced` は運用者承認を得た別 PR で変更する。
+
 ## ChatGPT の再接続
 
 1. ChatGPT のカスタムコネクタ作成画面で OAuth と DCR を選び、確認用の URL `https://mtg-mcp.nemonet.work/mcp/oauth` を登録する。画面が表示する正確な callback URI を、登録を試みる前に `OAUTH_REDIRECT_URIS` に追加する。
