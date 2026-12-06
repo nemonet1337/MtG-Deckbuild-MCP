@@ -1,7 +1,7 @@
 import {
   OAuthAuthorizationServer, OAuthError, OAuthResourceServer, insufficientScope
 } from "@cloudflare/workers-oauth-provider";
-import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
+import { isAccessIssuer, verifyAccessApplicationToken } from "./access.js";
 import {
   AUTH_PATH, AUTH_SCOPE, AS_METADATA, Env, MCP_PATH, REGISTRATION_PATH, RESOURCE_METADATA,
   STAGED_PATH, TOKEN_PATH, boundedBody, digest, limited, mediaType
@@ -28,7 +28,7 @@ export function oauthConfig(env: Env): OAuthConfig | null {
   try {
     const origin = new URL(OAUTH_ORIGIN);
     if (origin.protocol !== "https:" || OAUTH_ORIGIN !== origin.origin) return null;
-    if (!/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/.test(ACCESS_ISSUER)) return null;
+    if (!isAccessIssuer(ACCESS_ISSUER)) return null;
     const redirects = new Set((env.OAUTH_REDIRECT_URIS ?? "").split(",").map((uri) => uri.trim()).filter(Boolean));
     if (!redirects.size || [...redirects].some((uri) => {
       const url = new URL(uri);
@@ -48,31 +48,9 @@ export function oauthConfig(env: Env): OAuthConfig | null {
   }
 }
 
-let cachedKeys: { issuer: string; keys: ReturnType<typeof createRemoteJWKSet> } | undefined;
-
 async function accessSubject(request: Request, config: OAuthConfig): Promise<string | null> {
-  const jwt = request.headers.get("Cf-Access-Jwt-Assertion");
-  if (!jwt || jwt.length > 8192) return null;
-  if (cachedKeys?.issuer !== config.accessIssuer) {
-    cachedKeys = {
-      issuer: config.accessIssuer,
-      keys: createRemoteJWKSet(new URL("/cdn-cgi/access/certs", config.accessIssuer), {
-        timeoutDuration: 3000,
-        [customFetch]: (url, init) => fetch(url, { ...init, redirect: "manual" })
-      })
-    };
-  }
-  try {
-    const { payload } = await jwtVerify(jwt, cachedKeys.keys, {
-      issuer: config.accessIssuer,
-      audience: config.accessAudience,
-      algorithms: ["RS256"],
-      requiredClaims: ["sub", "exp", "iat"]
-    });
-    return payload.type === "app" && payload.sub ? payload.sub : null;
-  } catch {
-    return null;
-  }
+  const claims = await verifyAccessApplicationToken(request, config.accessIssuer, config.accessAudience);
+  return claims?.sub || null;
 }
 
 function oauthError(): Response {

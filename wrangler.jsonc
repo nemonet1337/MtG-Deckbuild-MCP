@@ -10,6 +10,8 @@
     { "pattern": "mtg-mcp.nemonet.work", "custom_domain": true }
   ],
   "vars": {
+    "MCP_PORTAL_MODE": "off",
+    "PORTAL_UPSTREAM_ORIGIN": "https://mtg-mcp.nemonet.work",
     "OAUTH_MODE": "legacy",
     "OAUTH_ORIGIN": "https://mtg-mcp.nemonet.work"
   },

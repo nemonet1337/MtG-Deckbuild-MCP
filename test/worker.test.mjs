@@ -21,6 +21,14 @@ const SECRET = "test-bearer-marker-never-log";
 const DECK = "3 Confidential card list marker";
 const ACCEPT = "application/json, text/event-stream";
 const VERSION = "2025-11-25";
+const PORTAL_AUD = "test-portal-upstream-audience";
+const PORTAL_CLIENT = "test-portal-client.access";
+const PORTAL_CONFIG = {
+  PORTAL_UPSTREAM_ORIGIN: ORIGIN,
+  PORTAL_ACCESS_ISSUER: ACCESS_ISSUER,
+  PORTAL_ACCESS_AUDIENCE: PORTAL_AUD,
+  PORTAL_ACCESS_CLIENT_IDS: PORTAL_CLIENT
+};
 const VERIFY = "a".repeat(43);
 const logs = [];
 const outbound = [];
@@ -121,7 +129,7 @@ before(async () => {
   pair = await generateKeyPair("RS256", { extractable: true });
   const jwk = { ...await exportJWK(pair.publicKey), kid: "test", alg: "RS256", use: "sig" };
   const { workerOptions } = unstable_getMiniflareWorkerOptions("wrangler.jsonc");
-  runtimeOptions = (mode) => convertV4MiniflareOptions({
+  runtimeOptions = (mode, extraBindings = {}) => convertV4MiniflareOptions({
     log: new TestLog(LogLevel.VERBOSE),
     handleStructuredLogs: (entry) => logs.push(JSON.stringify(entry)),
     workers: [{
@@ -132,11 +140,15 @@ before(async () => {
       modulesRoot: tempDirectory,
       modules: [{ type: "ESModule", path: join(tempDirectory, "worker.js") }],
       bindings: {
-        OAUTH_MODE: mode, OAUTH_ORIGIN: ORIGIN, OAUTH_GRANT_EPOCH: "test-epoch",
-        ACCESS_ISSUER, ACCESS_AUDIENCE: ACCESS_AUD, ACCESS_OWNER_SUB: OWNER,
-        OAUTH_REDIRECT_URIS: REDIRECT, MCP_ALLOWED_ORIGINS: "https://allowed.example.test"
+        ...(mode && {
+          OAUTH_MODE: mode, OAUTH_ORIGIN: ORIGIN, OAUTH_GRANT_EPOCH: "test-epoch",
+          ACCESS_ISSUER, ACCESS_AUDIENCE: ACCESS_AUD, ACCESS_OWNER_SUB: OWNER,
+          OAUTH_REDIRECT_URIS: REDIRECT
+        }),
+        MCP_ALLOWED_ORIGINS: "https://allowed.example.test",
+        ...extraBindings
       },
-      kvNamespaces: { OAUTH_KV: "test-oauth", DECKS: "test-decks" },
+      kvNamespaces: { ...(mode && { OAUTH_KV: "test-oauth" }), DECKS: "test-decks" },
       ratelimits: {
         ...workerOptions.ratelimits,
         USER_LIMIT: { ...workerOptions.ratelimits.USER_LIMIT, simple: { limit: 40, period: 60 } },
@@ -364,4 +376,84 @@ test("staged deployment keeps legacy MCP usable and storage reserved for the pro
   assert.equal((await rpc("tools/list")).status, 401);
   assert.equal((await request("/.well-known/oauth-protected-resource/mcp")).status, 404);
   assert.equal((await (await request("/.well-known/oauth-protected-resource")).json()).resource, RESOURCE);
+});
+
+function serviceAssertion({
+  commonName = PORTAL_CLIENT, subject = "", issuer = ACCESS_ISSUER, audience = PORTAL_AUD,
+  expires = "5m", type = "app", key = pair.privateKey
+} = {}) {
+  return new SignJWT({ type, common_name: commonName })
+    .setProtectedHeader({ alg: "RS256", kid: "test" })
+    .setIssuer(issuer).setAudience([audience]).setSubject(subject).setIssuedAt().setExpirationTime(expires)
+    .sign(key);
+}
+
+function portalRpc(method, params, assertion, path = "/mcp/portal") {
+  const headers = assertion ? { "Cf-Access-Jwt-Assertion": assertion } : {};
+  return rpc(method, params, { path, headers });
+}
+
+test("Portal staging authenticates only the allowed Access service and keeps existing MCP available", async () => {
+  await mf.setOptions(runtimeOptions(undefined, { MCP_PORTAL_MODE: "staged", ...PORTAL_CONFIG }));
+  const assertion = await serviceAssertion();
+
+  assert.equal((await portalRpc("ping", {}, null, "/mcp")).status, 200);
+  assert.equal((await portalRpc("ping")).status, 401);
+  assert.equal((await rpc("ping", {}, {
+    path: "/mcp/portal", headers: { "CF-Access-Client-Id": PORTAL_CLIENT, "CF-Access-Client-Secret": SECRET }
+  })).status, 401);
+
+  const forged = await generateKeyPair("RS256");
+  for (const claims of [
+    { key: forged.privateKey }, { audience: ACCESS_AUD }, { issuer: "https://wrong.cloudflareaccess.com" },
+    { expires: "1s ago" }, { type: "org" }
+  ]) {
+    assert.equal((await portalRpc("ping", {}, await serviceAssertion(claims))).status, 401);
+  }
+  for (const claims of [{ commonName: "other-service.access" }, { subject: OWNER }]) {
+    assert.equal((await portalRpc("ping", {}, await serviceAssertion(claims))).status, 403);
+  }
+
+  const response = await portalRpc("initialize", {
+    protocolVersion: VERSION, capabilities: {}, clientInfo: { name: "portal-test", version: "1" }
+  }, assertion);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+  assert.equal(response.headers.get("MCP-Session-Id"), null);
+  assert.equal((await response.json()).result.protocolVersion, VERSION);
+  const portalTools = (await (await portalRpc("tools/list", {}, assertion)).json()).result.tools;
+  const legacyTools = (await (await portalRpc("tools/list", {}, null, "/mcp")).json()).result.tools;
+  assert.deepEqual(portalTools, legacyTools);
+  assert.equal(portalTools.length, 8);
+
+  const details = await portalRpc("tools/call", {
+    name: "get_card_details", arguments: { name: "Sol Ring" }
+  }, assertion);
+  assert.match((await details.json()).result.content[0].text, /Sol Ring/);
+  let retryAfter;
+  // One rate window can roll over during the burst.
+  for (let i = 0; i < 5; i++) {
+    const response = await portalRpc("tools/call", { name: "deck_wizard", arguments: {} }, assertion);
+    if (response.status === 429) {
+      retryAfter = response.headers.get("Retry-After");
+      break;
+    }
+    assert.equal(response.status, 200);
+  }
+  assert.equal(retryAfter, "60");
+  assert.ok(!logs.join("\n").includes(assertion));
+});
+
+test("Portal enforcement closes the direct route without enabling standalone OAuth", async () => {
+  await mf.setOptions(runtimeOptions(undefined, { MCP_PORTAL_MODE: "staged" }));
+  assert.equal((await portalRpc("ping", {}, null, "/mcp")).status, 200);
+  assert.equal((await portalRpc("ping")).status, 503);
+
+  await mf.setOptions(runtimeOptions("enforced", { MCP_PORTAL_MODE: "enforced", ...PORTAL_CONFIG }));
+  assert.equal((await portalRpc("ping", {}, null, "/mcp")).status, 401);
+  assert.equal((await portalRpc("ping", {}, await serviceAssertion(), "/mcp")).status, 200);
+  assert.equal((await portalRpc("ping", {}, await serviceAssertion())).status, 200);
+  assert.equal((await request("/.well-known/oauth-authorization-server")).status, 404);
+  assert.equal((await request("/mcp/oauth")).status, 404);
+  assert.equal((await request("/oauth/token")).status, 404);
 });

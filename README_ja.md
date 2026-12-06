@@ -54,9 +54,11 @@ npm run dev:worker
 
 `http://127.0.0.1:8787/mcp` が MCP エンドポイントになります。[MCP Inspector](https://github.com/modelcontextprotocol/inspector) や `curl` の Streamable HTTP リクエストで動作確認できます。
 
-### デプロイと ChatGPT 接続
+### 本番運用と OSS 向けデプロイ
 
-本番 URL は `https://mtg-mcp.nemonet.work/mcp` です。[Workers の OAuth 移行・運用手順](docs/worker-rollout.md)に沿って所有者の設定、`/mcp/oauth` での ChatGPT 接続確認、本番 URL での認証強制を行います。stdio のデッキは従来どおり `~/.mtg-deckbuild-mcp/decks/` に保存します。Worker の任意のデッキ保存機能は認証済みの利用者だけが使えます。ブラウザからの接続には許可した Origin を使います。サーバー間の通信では Origin を省略できます。
+本番の ChatGPT 接続先は Cloudflare MCP Server Portal の `https://mcp.nemonet.work/mcp` です。Portal の利用者は Cloudflare Access、上流 Worker は専用の Access Service Token で認証します。Portal の実接続を確認するまでは、既存コネクタを維持します。 [本番 Portal の移行手順](docs/worker-portal.md)
+
+独立運用では `wrangler.oss.jsonc` を出発点にし、必要に応じて Worker 内蔵の OAuth を有効にできます。stdio のデッキは従来どおり `~/.mtg-deckbuild-mcp/decks/` に保存します。 [OSS 向けデプロイと OAuth](docs/worker-rollout.md)
 
 ## 公開ツール
 
