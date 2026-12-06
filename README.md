@@ -54,62 +54,9 @@ npm run dev:worker
 
 The MCP endpoint is `http://127.0.0.1:8787/mcp`. You can verify with [MCP Inspector](https://github.com/modelcontextprotocol/inspector) or Streamable HTTP `curl` requests.
 
-### Deploy
+### Deployment and ChatGPT
 
-On first setup, run `npx wrangler login` and create a KV namespace for saved decks:
-
-```bash
-npx wrangler kv namespace create DECKS
-```
-
-Paste the returned `id` into `wrangler.jsonc` under `kv_namespaces` (`REPLACE_WITH_KV_NAMESPACE_ID`).
-
-```bash
-npm run deploy
-```
-
-After deploy, the public endpoint is `https://mtg-deckbuild-mcp.<your-subdomain>.workers.dev/mcp`. **There is no login or auth: anyone who can reach `/mcp` can run every tool, including save/edit/delete for decks.** Decks share a single KV bucket, so multiple users on the same endpoint can see each other's decks.
-
-stdio decks (`dist/index.js`) are stored as JSON under `~/.mtg-deckbuild-mcp/decks/`.
-
-### Auto-deploy (GitHub Actions)
-
-Pushes to `main` that touch `src/`, `wrangler.jsonc`, or `package.json` run `wrangler deploy` via [.github/workflows/deploy.yml](.github/workflows/deploy.yml). Manual runs (`workflow_dispatch`) are supported.
-
-Register these repository secrets under Settings → Secrets and variables → Actions:
-
-| Secret | Value |
-| --- | --- |
-| `CLOUDFLARE_API_TOKEN` | API token from the Cloudflare dashboard (prefer a custom token limited to “Edit Cloudflare Workers”) |
-| `CLOUDFLARE_ACCOUNT_ID` | Account ID from the Cloudflare dashboard sidebar |
-
-After that, pushes to `main` deploy without a manual `npm run deploy`.
-
-> **Note**: Auto-deploy fails until the KV namespace `id` in `wrangler.jsonc` is a real value (secrets persist across deploys; no workflow change needed for that).
-
-### Connect from Claude Web as a custom connector
-
-1. claude.ai → Settings → Connectors → Add custom connector
-2. Paste the `/mcp` URL (no auth)
-3. After connecting, tools such as `search_cards` are available in chat
-
-### Connect from Grok as a custom connector
-
-1. grok.com/connectors → **New Connector** → **Custom**
-2. Paste the `/mcp` URL
-3. Done when tools are auto-detected
-
-### CORS / CSP
-
-- **Access to this server**: `POST` / `OPTIONS` / `GET` on `/mcp` return `Access-Control-Allow-Origin: *` (`GET` is implemented here; `POST` / `OPTIONS` get the header from `createMcpHandler` in the `agents` package). Browser MCP clients can call the endpoint directly (verified with `wrangler dev` + `curl -H "Origin: ..."`).
-- **Calls from this server to Scryfall**: All Scryfall traffic is server-side `fetch` on Workers / Node.js, so [Scryfall CORS rules](https://scryfall.com/docs/api) for browser origins do not apply.
-- **If you build a UI that shows images**: `imageUri` points at `*.scryfall.io`. Follow Scryfall CSP guidance and allow `img-src *.scryfall.io`; if the UI also calls `api.scryfall.com` directly, add `connect-src api.scryfall.com`. This MCP server only returns URLs; it does not render images in the browser.
-
-### Known limitations
-
-- Scryfall rate limiting and caching are in-process memory. Workers may run separate isolates per request, so control is best-effort. Fine for personal use.
-- `find_tournament_decks` fetches up to three external sites per call.
-- Bulk name resolution (`analyze_deck`, `suggest_budget_alternatives`) calls `/cards/named` sequentially and can take several seconds at the card limits.
+The production URL is `https://mtg-mcp.nemonet.work/mcp`. Follow the [Workers OAuth rollout guide](docs/worker-rollout.md) to configure the owner account, verify a ChatGPT OAuth connection at `/mcp/oauth`, then require OAuth at the production endpoint. Stdio deck storage remains under `~/.mtg-deckbuild-mcp/decks/`. The optional Worker deck storage is available only to authenticated users. Browser MCP clients can send an allowlisted Origin. Server-to-server clients may omit it.
 
 ## Public tools
 
@@ -220,7 +167,7 @@ This server follows the [Scryfall API documentation](https://scryfall.com/docs/a
 - **Bulk name lookups**: Scryfall recommends bulk data for high-volume name/price work. This server only resolves names for single-deck analysis/alternatives, so it uses sequential `/cards/named` with caps (`analyze_deck` 120 cards; budget alternatives top 10 expensive cards). No login; all users share the same cache and rate limiter
 - **Image format**: `version` / `face` match [Request Formats](https://scryfall.com/docs/api) via embedded `image_uris` (no second request). Back face on a non-DFC returns a 422-style error
 - **Image usage**: Image URLs are returned as-is (no crop, watermark strip, or custom logos). Responses that include `art_crop` also include `artist`
-- **CORS / CSP**: Scryfall [CORS/CSP](https://scryfall.com/docs/api) apply to browser JS calling Scryfall directly. This server only uses server-side `fetch`. Its own `/mcp` endpoint sets `Access-Control-Allow-Origin` for browser MCP clients (see deploy section)
+- **CORS / CSP**: Scryfall [CORS/CSP](https://scryfall.com/docs/api) apply to browser JS calling Scryfall directly. This server uses server-side `fetch`. Browser MCP clients need a same-origin or configured HTTPS origin.
 - **No paywall**: All tools work without login
 - **Languages**: Uses [Languages](https://scryfall.com/docs/api/languages) and [search `lang:`](https://scryfall.com/docs/syntax) for printed fields; Oracle names stay English for identity (e.g. ban lists)
 - **Value-add**: Deck building, analysis, and recommendations—not a bare Scryfall mirror

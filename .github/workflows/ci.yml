@@ -23,6 +23,7 @@ jobs:
       - run: npm install --global npm@10.9.2
       - run: npm ci
       - run: git diff --exit-code -- package.json package-lock.json
+      - run: npm audit --audit-level=high
       - run: npm run typecheck
       - run: npm run typecheck:worker
       - run: npm test

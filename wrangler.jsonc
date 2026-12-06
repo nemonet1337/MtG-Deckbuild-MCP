@@ -1,16 +1,43 @@
 {
+  "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "mtg-deckbuild-mcp",
   "main": "src/worker.ts",
   "compatibility_date": "2026-07-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "mtg-mcp.nemonet.work", "custom_domain": true }
+  ],
+  "vars": {
+    "OAUTH_MODE": "legacy",
+    "OAUTH_ORIGIN": "https://mtg-mcp.nemonet.work"
+  },
   "observability": {
+    "enabled": true,
+    "redact_query_string": true,
     "logs": {
       "enabled": true,
-      "invocation_logs": true
+      "invocation_logs": false,
+      "head_sampling_rate": 1,
+      "persist": true
     },
     "traces": {
-      "enabled": true
+      "enabled": true,
+      "head_sampling_rate": 0.01,
+      "persist": false
     }
   },
+  "ratelimits": [
+    { "name": "USER_LIMIT", "namespace_id": "730301", "simple": { "limit": 120, "period": 60 } },
+    { "name": "TOOL_LIMIT", "namespace_id": "730302", "simple": { "limit": 8, "period": 60 } },
+    { "name": "PUBLIC_LIMIT", "namespace_id": "730303", "simple": { "limit": 60, "period": 60 } }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "SCRYFALL", "class_name": "ScryfallGateway" }]
+  },
+  "migrations": [
+    { "tag": "scryfall-v1", "new_sqlite_classes": ["ScryfallGateway"] }
+  ],
   "tail_consumers": []
 }

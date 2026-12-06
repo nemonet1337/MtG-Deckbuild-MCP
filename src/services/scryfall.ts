@@ -1,4 +1,4 @@
-import { USER_AGENT } from "../config.js";
+import { fetchScryfall, SCRYFALL_INTERVAL_MS } from "./scryfallHttp.js";
 import { ImageVersion, ScryfallCard, ScryfallLang, ScryfallList, MtgColor, MtgFormat } from "../types/mtg.js";
 
 const SCRYFALL_API = "https://api.scryfall.com";
@@ -6,63 +6,39 @@ const MAX_BANNED_LIST_RESULTS = 200;
 
 type BannedListCache = Record<MtgFormat, Set<string>>;
 
-// Per-endpoint rate limits (scryfall.com/docs/api/rate-limits and the individual
-// endpoint doc pages): the card-lookup endpoints cap at 2/sec (500ms), the bulk
-// data manifest at 10/min (10,000ms), and everything else at 10/sec (100ms).
-type Tier = "heavy" | "manifest" | "light";
-
-const TIER_INTERVAL_MS: Record<Tier, number> = {
-  heavy: 500,
-  manifest: 10000,
-  light: 100
-};
-
-const HEAVY_PATH_PREFIXES = ["/cards/search", "/cards/named", "/cards/random", "/cards/collection"];
-const MANIFEST_PATH_PREFIXES = ["/bulk-data", "/cards/manifest"];
-
-function tierFor(pathname: string): Tier {
-  if (MANIFEST_PATH_PREFIXES.some((prefix) => pathname.startsWith(prefix))) return "manifest";
-  if (HEAVY_PATH_PREFIXES.some((prefix) => pathname.startsWith(prefix))) return "heavy";
-  return "light";
-}
-
-const MAX_RETRIES = 3;
-// A 429 response blocks the caller for 30 seconds per Scryfall's docs; cap
-// exponential backoff there so a retry never fires before the block lifts.
-const MAX_BACKOFF_MS = 30000;
-// Scryfall asks that responses be cached (or processed locally) for at least 24 hours.
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-const MAX_CACHE_SIZE = 500;
+const MAX_CACHE_SIZE = 128;
+const MAX_REQUESTS_PER_TOOL = 64;
+const TOOL_LOOKUP_WINDOW_MS = 20_000;
 
-function cacheKeyFor(url: string): string | null {
-  // A cached "random card" would defeat the point of the endpoint.
-  const { pathname, search } = new URL(url);
-  if (pathname.startsWith("/cards/random")) return null;
-  return `${pathname}?${search}`;
-}
+export type ScryfallTransport = (url: string, body?: string) => Promise<Response>;
+
+// The stdio process has one shared queue. Workers use the Durable Object transport.
+let localQueue = Promise.resolve();
+let nextLocalRequest = 0;
+let localCooldownUntil = 0;
+let localPending = 0;
+
+const localTransport: ScryfallTransport = (url, body) => {
+  if (localPending >= 16) return Promise.resolve(new Response(null, { status: 429 }));
+  localPending++;
+  const deadline = Date.now() + 6_000;
+  const result = localQueue.then(async () => {
+    if (Date.now() >= deadline || Date.now() < localCooldownUntil) return new Response(null, { status: 429 });
+    const delay = nextLocalRequest - Date.now();
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    nextLocalRequest = Date.now() + SCRYFALL_INTERVAL_MS;
+    const response = await fetchScryfall(url, body);
+    if (response.status === 429) localCooldownUntil = Date.now() + 30_000;
+    return response;
+  });
+  localQueue = result.then(() => {}, () => {});
+  return result.finally(() => { localPending--; });
+};
 
 interface CacheEntry {
   expiresAt: number;
   value: unknown;
-}
-
-/** Serializes requests per tier so consecutive calls in the same tier never run closer than its documented interval. */
-class TieredRateLimiter {
-  private queues: Record<Tier, Promise<void>> = { heavy: Promise.resolve(), manifest: Promise.resolve(), light: Promise.resolve() };
-  private lastRequestAt: Record<Tier, number> = { heavy: 0, manifest: 0, light: 0 };
-
-  async wait(tier: Tier): Promise<void> {
-    const turn = this.queues[tier].then(async () => {
-      const elapsed = Date.now() - this.lastRequestAt[tier];
-      const remaining = TIER_INTERVAL_MS[tier] - elapsed;
-      if (remaining > 0) {
-        await new Promise((resolve) => setTimeout(resolve, remaining));
-      }
-      this.lastRequestAt[tier] = Date.now();
-    });
-    this.queues[tier] = turn;
-    return turn;
-  }
 }
 
 /**
@@ -114,17 +90,13 @@ class InMemoryCache {
   }
 }
 
-async function toScryfallError(response: Response): Promise<ScryfallError> {
-  const text = await response.text();
-  try {
-    const body = JSON.parse(text) as { object?: string; code?: string; details?: string; warnings?: string[] };
-    if (body.object === "error") {
-      return new ScryfallError(response.status, body.code ?? "unknown", body.details ?? text.slice(0, 500), body.warnings);
-    }
-  } catch {
-    // Not a JSON error body (e.g. an upstream 502 HTML page); fall through.
-  }
-  return new ScryfallError(response.status, "unknown", text.slice(0, 500));
+const localCache = new InMemoryCache();
+
+function upstreamError(status: number): ScryfallError {
+  if (status === 404) return new ScryfallError(status, "not_found", "No matching card found.");
+  if (status === 429) return new ScryfallError(status, "rate_limited", "Scryfall is busy. Try again shortly.");
+  if (status === 504) return new ScryfallError(status, "timeout", "Scryfall lookup timed out.");
+  return new ScryfallError(status, "upstream_error", "Scryfall could not answer the request.");
 }
 
 export function colorIdentityQuery(colors: MtgColor[], exact = false): string {
@@ -172,50 +144,67 @@ export function mechanicQuery(mechanics: string[] = []): string {
   };
 
   return mechanics
-    .flatMap((mechanic) => mapping[mechanic.toLowerCase()] ?? [`o:${JSON.stringify(mechanic)}`])
+    .flatMap((mechanic) => {
+      const key = mechanic.toLowerCase();
+      return Object.hasOwn(mapping, key) ? mapping[key] : [`o:${JSON.stringify(mechanic)}`];
+    })
     .join(" ");
 }
 
 export class ScryfallClient {
-  private rateLimiter = new TieredRateLimiter();
-  private cache = new InMemoryCache();
+  private readonly cache: InMemoryCache;
+  private readonly deadline = Date.now() + TOOL_LOOKUP_WINDOW_MS;
+  private requests = 0;
   private bannedLists: BannedListCache = {} as BannedListCache;
 
-  private async fetchJson<T>(url: string): Promise<T> {
-    const cacheKey = cacheKeyFor(url);
-    const cached = cacheKey !== null ? this.cache.get(cacheKey) : undefined;
+  constructor(private readonly transport: ScryfallTransport = localTransport) {
+    this.cache = transport === localTransport ? localCache : new InMemoryCache();
+  }
+
+  private async fetchJson<T>(url: string, body?: string): Promise<T> {
+    const cacheKey = new URL(url).pathname === "/cards/random"
+      ? undefined
+      : body ?? url;
+    const cached = cacheKey === undefined ? undefined : this.cache.get(cacheKey);
     if (cached !== undefined) return cached as T;
 
-    const tier = tierFor(new URL(url).pathname);
-    let attempt = 0;
-    let backoffMs = 1000;
-
-    while (true) {
-      await this.rateLimiter.wait(tier);
-      const response = await fetch(url, {
-        headers: {
-          "User-Agent": USER_AGENT,
-          Accept: "application/json",
-        },
-      });
-
-      if (response.status === 429 && attempt < MAX_RETRIES) {
-        const retryAfter = response.headers.get("Retry-After");
-        const waitMs = retryAfter !== null ? Number(retryAfter) * 1000 : backoffMs;
-        await new Promise((resolve) => setTimeout(resolve, waitMs));
-        backoffMs = Math.min(backoffMs * 2, MAX_BACKOFF_MS);
-        attempt += 1;
-        continue;
-      }
-
-      if (!response.ok) {
-        throw await toScryfallError(response);
-      }
-
-      const result = (await response.json()) as T;
-      if (cacheKey !== null) this.cache.set(cacheKey, result);
-      return result;
+    if (this.requests >= MAX_REQUESTS_PER_TOOL || Date.now() >= this.deadline) {
+      throw new ScryfallError(429, "lookup_budget", "This tool reached its Scryfall lookup budget.");
     }
+    this.requests++;
+    let response: Response;
+    try {
+      response = await this.transport(url, body);
+    } catch {
+      throw upstreamError(502);
+    }
+    if (!response.ok) throw upstreamError(response.status);
+    try {
+      const result = (await response.json()) as T;
+      const bytes = Number(response.headers.get("Content-Length"));
+      if (cacheKey !== undefined && bytes > 0 && bytes <= 64 * 1024) this.cache.set(cacheKey, result);
+      return result;
+    } catch {
+      throw upstreamError(502);
+    }
+  }
+
+  async collectNamedCards(names: string[]): Promise<Map<string, ScryfallCard>> {
+    const results = new Map<string, ScryfallCard>();
+    const unique = [...new Set(names.map((name) => name.toLowerCase()))].sort();
+    // Collection is exact-name lookup. Callers preserve fuzzy and localized fallbacks.
+    for (let offset = 0; offset < unique.length; offset += 75) {
+      try {
+        const identifiers = unique.slice(offset, offset + 75).map((name) => ({ name }));
+        const result = await this.fetchJson<ScryfallList<ScryfallCard>>(
+          `${SCRYFALL_API}/cards/collection`, JSON.stringify({ identifiers })
+        );
+        for (const card of result.data) results.set(card.name.toLowerCase(), card);
+      } catch {
+        break;
+      }
+    }
+    return results;
   }
 
   async searchCards(

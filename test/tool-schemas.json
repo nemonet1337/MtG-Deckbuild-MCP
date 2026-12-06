@@ -1,0 +1,15 @@
+{
+  "search_cards": "colors?:[W|U|B|R|G|C], exactColors?:boolean, format?:standard|pioneer|modern|legacy|vintage|pauper|commander|brawl|historic|explorer|timeless|alchemy|oathbreaker|premodern, lang?:en|es|fr|de|it|pt|ja|ko|ru|zhs|zht|he|la|grc|ar|sa|ph|qya|dw, limit?:integer, mechanics?:[string], order?:name|set|released|rarity|color|usd|tix|eur|cmc|power|toughness|edhrec|artist|review, query:string",
+  "get_card_details": "face?:front|back, imageVersion?:small|normal|large|png|art_crop|border_crop, lang?:en|es|fr|de|it|pt|ja|ko|ru|zhs|zht|he|la|grc|ar|sa|ph|qya|dw, name:string",
+  "recommend_cards": "budget?:any|budget|mid|premium, colors:[W|U|B|R|G|C], costModel?:paper|arena, format:standard|pioneer|modern|legacy|vintage|pauper|commander|brawl|historic|explorer|timeless|alchemy|oathbreaker|premodern, lang?:en|es|fr|de|it|pt|ja|ko|ru|zhs|zht|he|la|grc|ar|sa|ph|qya|dw, mechanics?:[string], powerLevel?:casual|focused|competitive|cedh, strategy:string",
+  "build_deck": "budget?:any|budget|mid|premium, colors:[W|U|B|R|G|C], commander?:string, costModel?:paper|arena, format:standard|pioneer|modern|legacy|vintage|pauper|commander|brawl|historic|explorer|timeless|alchemy|oathbreaker|premodern, includeSideboard?:boolean, lang?:en|es|fr|de|it|pt|ja|ko|ru|zhs|zht|he|la|grc|ar|sa|ph|qya|dw, mechanics?:[string], mustInclude?:[string], powerLevel?:casual|focused|competitive|cedh, strategy:string",
+  "analyze_deck": "decklist:string, format:standard|pioneer|modern|legacy|vintage|pauper|commander|brawl|historic|explorer|timeless|alchemy|oathbreaker|premodern, lang?:en|es|fr|de|it|pt|ja|ko|ru|zhs|zht|he|la|grc|ar|sa|ph|qya|dw",
+  "find_tournament_decks": "archetype?:string, format:standard|pioneer|modern|legacy|vintage|pauper|commander|brawl|historic|explorer|timeless|alchemy|oathbreaker|premodern, limit?:integer",
+  "deck_wizard": "finalize?:boolean, state?:budget?:any|budget|mid|premium, colors?:[W|U|B|R|G|C], commander?:string, costModel?:paper|arena, format?:standard|pioneer|modern|legacy|vintage|pauper|commander|brawl|historic|explorer|timeless|alchemy|oathbreaker|premodern, lang?:en|es|fr|de|it|pt|ja|ko|ru|zhs|zht|he|la|grc|ar|sa|ph|qya|dw, mechanics?:[string], playstyle?:aggro|midrange|control|combo, powerLevel?:casual|focused|competitive|cedh, skippedOptional?:boolean, strategy?:string",
+  "suggest_budget_alternatives": "decklist:string, format?:standard|pioneer|modern|legacy|vintage|pauper|commander|brawl|historic|explorer|timeless|alchemy|oathbreaker|premodern, lang?:en|es|fr|de|it|pt|ja|ko|ru|zhs|zht|he|la|grc|ar|sa|ph|qya|dw, maxCards?:integer, thresholdUsd?:number",
+  "save_deck": "colors?:[W|U|B|R|G|C], decklist:string, format:standard|pioneer|modern|legacy|vintage|pauper|commander|brawl|historic|explorer|timeless|alchemy|oathbreaker|premodern, name:string, notes?:string, strategy?:string",
+  "list_decks": "",
+  "get_deck": "id:string",
+  "update_deck": "addCards?:[string], decklist?:string, id:string, name?:string, notes?:string, removeCards?:[string]",
+  "delete_deck": "id:string"
+}

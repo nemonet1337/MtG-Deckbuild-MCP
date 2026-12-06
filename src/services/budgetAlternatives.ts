@@ -100,13 +100,14 @@ export class BudgetAlternativesService {
     const alternativesPerCard = opts.alternativesPerCard ?? DEFAULT_ALTERNATIVES;
 
     const entries = parseDecklist(decklist);
+    const exact = opts.lang ? undefined : await this.client.collectNamedCards(entries.map(({ name }) => name));
     const unresolved: string[] = [];
     const resolved: Array<{ card: ScryfallCard; quantity: number; price: number | null }> = [];
     let deckTotalUsd = 0;
 
     for (const entry of entries) {
       try {
-        const card = await this.client.namedCard(entry.name, { lang: opts.lang });
+        const card = exact?.get(entry.name.toLowerCase()) ?? await this.client.namedCard(entry.name, { lang: opts.lang });
         const price = cardPriceUsd(card);
         if (price !== null) deckTotalUsd += price * entry.quantity;
         resolved.push({ card, quantity: entry.quantity, price });

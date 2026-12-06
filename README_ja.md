@@ -54,62 +54,9 @@ npm run dev:worker
 
 `http://127.0.0.1:8787/mcp` が MCP エンドポイントになります。[MCP Inspector](https://github.com/modelcontextprotocol/inspector) や `curl` の Streamable HTTP リクエストで動作確認できます。
 
-### デプロイ
+### デプロイと ChatGPT 接続
 
-初回のみ `npx wrangler login` で Cloudflare アカウントにログインし、マイデッキ保存用の KV ネームスペースを作成してください。
-
-```bash
-npx wrangler kv namespace create DECKS
-```
-
-出力された `id` を `wrangler.jsonc` の `kv_namespaces` の `id`(`REPLACE_WITH_KV_NAMESPACE_ID`)に貼り付けます。
-
-```bash
-npm run deploy
-```
-
-デプロイ後、`https://mtg-deckbuild-mcp.<あなたのサブドメイン>.workers.dev/mcp` が公開エンドポイントになります。**本サーバーにはログイン・認証機能はなく、`/mcp` に到達できる人は誰でもすべてのツール(マイデッキの保存・編集・削除を含む)を実行できます。** マイデッキは KV 上の単一の共有領域に保存されるため、複数人が同じエンドポイントに接続する場合はデッキが相互に見える点に注意してください。
-
-stdio 版(`dist/index.js`)のデッキは `~/.mtg-deckbuild-mcp/decks/` に JSON ファイルとして保存されます。
-
-### 自動デプロイ(GitHub Actions)
-
-`main` ブランチへの push(`src/`、`wrangler.jsonc`、`package.json` の変更時)で [.github/workflows/deploy.yml](.github/workflows/deploy.yml) が自動的に `wrangler deploy` を実行します。手動実行(`workflow_dispatch`)にも対応しています。
-
-初回セットアップとして、GitHub リポジトリの Settings → Secrets and variables → Actions に以下を登録してください。
-
-| Secret | 値 |
-| --- | --- |
-| `CLOUDFLARE_API_TOKEN` | Cloudflare ダッシュボードで発行する API トークン。「Edit Cloudflare Workers」権限のみに絞ったカスタムトークンを推奨 |
-| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare ダッシュボードのアカウント ID(ダッシュボード右側サイドバーで確認可能) |
-
-登録後は `npm run deploy` を手動実行する必要はなく、`main` への push だけでデプロイされます。
-
-> **注意**: `wrangler.jsonc` の KV ネームスペース `id` が実際の値に置き換えられるまで、自動デプロイは失敗します(Secret はデプロイをまたいで保持されるため、ワークフロー側の変更は不要です)。
-
-### Claude Web でカスタムコネクタとして接続
-
-1. claude.ai の設定 → コネクタ → 「カスタムコネクタを追加」
-2. 上記の `/mcp` で終わる URL を入力(認証不要)
-3. 接続後、チャットで `search_cards` などのツールが利用可能になります
-
-### Grok でカスタムコネクタとして接続
-
-1. grok.com/connectors → **New Connector** → **Custom**
-2. 上記の `/mcp` で終わる URL を入力
-3. ツールが自動検出されれば接続完了です
-
-### CORS / CSP
-
-- **本サーバーへのアクセス**: `/mcp` への `POST`/`OPTIONS`/`GET` はすべて `Access-Control-Allow-Origin: *` を返します(`GET` は自前実装、`POST`/`OPTIONS` は `createMcpHandler`(`agents`パッケージ)が内部的に付与)。ブラウザ上で動作する MCP クライアントからも直接呼び出せることを `wrangler dev` + `curl -H "Origin: ..."` で確認済みです
-- **本サーバーから Scryfall への呼び出し**: すべて Cloudflare Workers / Node.js 上のサーバーサイド `fetch` で行っており、ブラウザを介さないため [Scryfall の CORS 要件](https://scryfall.com/docs/api)(`Origin` ヘッダーが呼び出し元ページのドメインと一致する必要がある、という制約)はそもそも適用されません
-- **画像を表示する UI を自作する場合**: 本サーバーの `imageUri` は `*.scryfall.io` を指すため、そのブラウザ画面で表示するなら Scryfall の CSP ガイドラインに従い `img-src *.scryfall.io` を、カード情報を直接 `api.scryfall.com` にも問い合わせるなら `connect-src api.scryfall.com` を、呼び出し側アプリケーションの CSP ヘッダーに追加してください(本 MCP サーバー自体は URL を返すだけで、ブラウザでの表示・追加リクエストは行いません)
-
-### 既知の制約
-
-- Scryfall API 向けのレート制御・キャッシュはインスタンス内メモリに依存しています。Workers はリクエストごとに別アイソレートで実行される場合があるため、ベストエフォートの制御になります。個人利用程度のトラフィックでは問題になりません。
-- `find_tournament_decks` は1回の呼び出しで最大3件の外部サイトへ fetch します。
-- 大量のカード名解決(`analyze_deck`、`suggest_budget_alternatives`)は `/cards/named` を1枚ずつ逐次呼び出すため、上限枚数まで到達すると数秒〜十数秒かかることがあります。
+本番 URL は `https://mtg-mcp.nemonet.work/mcp` です。[Workers の OAuth 移行・運用手順](docs/worker-rollout.md)に沿って所有者の設定、`/mcp/oauth` での ChatGPT 接続確認、本番 URL での認証強制を行います。stdio のデッキは従来どおり `~/.mtg-deckbuild-mcp/decks/` に保存します。Worker の任意のデッキ保存機能は認証済みの利用者だけが使えます。ブラウザからの接続には許可した Origin を使います。サーバー間の通信では Origin を省略できます。
 
 ## 公開ツール
 

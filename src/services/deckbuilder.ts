@@ -256,9 +256,11 @@ export class DeckBuilderService {
       }
     }
 
-    for (const name of request.mustInclude ?? []) {
+    const mustInclude = request.mustInclude ?? [];
+    const exact = !request.lang && mustInclude.length > 2 ? await this.client.collectNamedCards(mustInclude) : undefined;
+    for (const name of mustInclude) {
       try {
-        const card = await this.client.namedCard(name, { lang: request.lang });
+        const card = exact?.get(name.toLowerCase()) ?? await this.client.namedCard(name, { lang: request.lang });
         addCards(mainboard, [card], used, singleton ? 1 : 4, "must-include", "user requested card", "Explicitly requested by the user", singleton);
       } catch {
         mainboard.push({ name, quantity: 1, category: "must-include", role: "unresolved requested card", rationale: "Could not resolve with Scryfall name lookup" });
