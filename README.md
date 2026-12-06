@@ -1,150 +1,135 @@
 # MtG-Deckbuild-MCP
 
-> 日本語: [README_ja.md](./README_ja.md)
+[日本語](README_ja.md)
 
-An MCP server that connects to the Scryfall API so AI models can build practical Magic: The Gathering decks.
+An MCP server for building and analyzing Magic: The Gathering decks with Scryfall card data. It can look up localized cards, recommend cards by format and budget, and analyze an existing decklist. Fork the repository to run it locally or deploy an endpoint in your own Cloudflare account.
 
-## Features
+## Choose how to run it
 
-- Scryfall card search, fuzzy name resolution, and format legality checks
-- Card recommendations by format, colors, mechanics, budget, and power level
-- Singleton construction for Commander / Brawl / Oathbreaker and 60-card shells
-- Categorized suggestions: lands, ramp, draw, interaction, synergy, win conditions, sideboard
-- Tournament reference snippets from MTGDecks, MTGGoldfish, and MTGTop8
-- Lightweight analysis of existing decklists (counts, name resolution, legality, singleton issues)
-- Interactive wizard that gathers colors, keywords, and playstyle, then builds a deck
-- Budget alternatives for expensive cards (with estimated savings)
-- Save / list / get / edit / delete personal decks (Workers KV or local JSON; no login)
+| Setup | What your MCP client connects to | Use it for |
+| --- | --- | --- |
+| [Local or self-hosted Node.js](#run-with-nodejs-and-stdio) | A local `node` process over stdio | Desktop MCP clients and personal JSON deck storage |
+| [Your own Cloudflare Worker](#deploy-a-worker-in-your-cloudflare-account) | Your Worker's HTTPS `/mcp` endpoint | Remote clients connecting directly, with optional Worker-hosted OAuth |
+| [Your own Cloudflare MCP Server Portal](#connect-your-cloudflare-mcp-server-portal) | Your Portal's HTTPS `/mcp` endpoint | Cloudflare Access user sign-in and a dedicated Service Token between Portal and Worker |
 
-## Setup
+The Node.js entry point speaks stdio. This repository's Streamable HTTP server runs on Cloudflare Workers.
+
+## Fork and install
+
+Fork this repository on GitHub, then replace `YOUR_GITHUB_USER` with the owner of your fork. CI uses Node.js `24.22.1` and npm `10.9.2`.
 
 ```bash
-npm install
+git clone https://github.com/YOUR_GITHUB_USER/MtG-Deckbuild-MCP.git
+cd MtG-Deckbuild-MCP
+npm ci
+```
+
+## Run with Node.js and stdio
+
+```bash
 npm run build
 ```
 
-## MCP client configuration example
+Add this server to your MCP client's stdio configuration. Use the absolute path to the build on the machine that launches the MCP process.
 
 ```json
 {
   "mcpServers": {
     "mtg-deckbuild": {
       "command": "node",
-      "args": ["C:/github/MtG-Deckbuild-MCP/dist/index.js"]
+      "args": ["/path/to/MtG-Deckbuild-MCP/dist/index.js"]
     }
   }
 }
 ```
 
-For development:
+The client starts the process. If it cannot find `node`, use the absolute path to the Node.js executable. Decks are stored in `~/.mtg-deckbuild-mcp/decks/` under the process user's home directory.
+
+## Deploy a Worker in your Cloudflare account
+
+Use [`wrangler.oss.jsonc`](wrangler.oss.jsonc) as your configuration. Pass `--config wrangler.oss.jsonc` when running Wrangler, including in any Cloudflare build integration for your fork.
+
+1. Set `name` to your Worker name. Choose three distinct, unused `namespace_id` values in your account for the rate limiter bindings.
+2. For a public deployment, add your Worker hostname under `routes`. Use a hostname from a zone you manage. Keep the `SCRYFALL` Durable Object binding and its migration.
+
+   ```json
+   {
+     "routes": [
+       { "pattern": "mtg-mcp.example.com", "custom_domain": true }
+     ]
+   }
+   ```
+
+3. Choose authentication before exposing the endpoint. For direct remote use with the built-in OAuth provider, configure your Access application, OAuth KV, callback URL, and Workers Secrets using the [independent OAuth guide](docs/worker-rollout.md). For a new public deployment, set `OAUTH_MODE=enforced` before deploying. For Portal-managed access, follow the [Portal setup](#connect-your-cloudflare-mcp-server-portal). The template starts with `OAUTH_MODE=legacy`, which allows unauthenticated requests to `/mcp`. Use that mode for local development or an existing connection during a controlled migration.
+4. Sign in to your own account, validate the configuration, and deploy.
+
+   ```bash
+   npx wrangler login
+   npm run build
+   npx wrangler deploy --config wrangler.oss.jsonc --dry-run
+   npx wrangler deploy --config wrangler.oss.jsonc
+   ```
+
+For a direct remote connection, add your own Worker URL, such as `https://mtg-mcp.example.com/mcp`, to a Streamable HTTP client. With staged standalone OAuth, use `/mcp/oauth` to verify the authenticated connection. The optional `DECKS` KV binding enables personal deck storage on the independent OAuth route.
+
+### Test the Worker locally
+
+Start the Worker with the OSS template. In legacy mode, the following request should return the server's MCP initialization result.
 
 ```bash
-npm run dev
+npx wrangler dev --config wrangler.oss.jsonc
 ```
-
-## Remote deploy on Cloudflare Workers
-
-Besides the stdio entrypoint, the same tools run as a remote MCP server on Cloudflare Workers (Streamable HTTP at `/mcp`). Tool definitions live in `createServer()` in `src/server.ts` and are shared by stdio (`src/index.ts`) and Workers (`src/worker.ts`).
-
-### Local check
 
 ```bash
-npm run dev:worker
+curl -fsS http://127.0.0.1:8787/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"local-check","version":"1"}}}'
 ```
 
-The MCP endpoint is `http://127.0.0.1:8787/mcp`. You can verify with [MCP Inspector](https://github.com/modelcontextprotocol/inspector) or Streamable HTTP `curl` requests.
+## Connect your Cloudflare MCP Server Portal
 
-### Production and independent deployments
+Use two hostnames in your account, for example `mcp.example.com` for the Portal and `mtg-mcp.example.com` for the upstream Worker. Client sign-in happens at the Portal. The Portal reaches the Worker using a dedicated Access Service Token.
 
-For this project's production deployment, ChatGPT connects to the Cloudflare MCP Server Portal at `https://mcp.nemonet.work/mcp`. Cloudflare Access authenticates users at the Portal and a dedicated Access Service Token authenticates the upstream Worker. The rollout guide covers the pilot route and how to keep the existing connection available until the Portal is verified. [Production Portal rollout](docs/worker-portal.md)
+1. Create an Access application for the upstream path and a **Service Auth** policy that allows the Portal's dedicated Service Token. For a new deployment, protect `/mcp`. If you already have a working direct client, protect only `/mcp/portal` while verifying the new connection.
+2. Add these variables to `vars` in `wrangler.oss.jsonc` using values from your account.
 
-For an independent Worker, start with `wrangler.oss.jsonc`. The Worker-hosted OAuth provider is available as an option. Stdio deck storage remains at `~/.mtg-deckbuild-mcp/decks/`. [OSS Worker deployment and OAuth](docs/worker-rollout.md)
+   | Variable | Value |
+   | --- | --- |
+   | `MCP_PORTAL_MODE` | `enforced` for a new Portal-only deployment. Use `staged` to keep the existing `/mcp` available during the trial. |
+   | `PORTAL_UPSTREAM_ORIGIN` | Your Worker origin, such as `https://mtg-mcp.example.com`, with no trailing slash |
+   | `PORTAL_ACCESS_ISSUER` | Your Access team origin, such as `https://your-team.cloudflareaccess.com` |
+   | `PORTAL_ACCESS_AUDIENCE` | AUD tag of the **upstream Access application** |
+   | `PORTAL_ACCESS_CLIENT_IDS` | Client ID of the allowed Access Service Token. Separate multiple IDs with commas during rotation. |
 
-## Public tools
+3. Deploy the Worker. In Cloudflare, add it as an upstream MCP server at `https://mtg-mcp.example.com/mcp` for enforced mode or `https://mtg-mcp.example.com/mcp/portal` for staging. For a server registered through the API, the `bearer` auth type accepts custom headers for `CF-Access-Client-Id` and `CF-Access-Client-Secret`. Store the secret in the Portal's upstream credentials. [Cloudflare upstream authentication](https://developers.cloudflare.com/api/resources/zero_trust/subresources/access/subresources/ai_controls/subresources/mcp/subresources/servers/methods/create/)
+4. Add the server to your Portal and set the Portal and server Allow policies for your users. Once the server is **Ready**, connect your MCP client to `https://mcp.example.com/mcp`, complete Access sign-in, list the tools, and call `get_card_details` with `{"name":"Sol Ring"}`. [Cloudflare MCP Server Portals](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/mcp-portals/)
+5. If migrating an existing endpoint, keep the direct connection available until the trial succeeds. Then add `/mcp` to the upstream Access application with the same AUD, switch to `enforced`, and update the Portal's upstream URL to `/mcp`. To roll back to direct access, restore both the prior Worker mode and the previous Access policy coverage for `/mcp`.
 
-| Tool | Purpose |
+The Worker verifies the signed Access application JWT, including issuer, upstream audience, expiry, and the allowed Service Token Client ID. Portal mode uses Cloudflare Access for user sign-in and runs without the optional Worker OAuth provider, OAuth KV, or redirect URI configuration. [Access application JWT claims](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/application-token/)
+
+## Tools and examples
+
+| Tool | What it does |
 | --- | --- |
-| `search_cards` | Search with Scryfall syntax, format, colors, mechanics (includes image URL and artist) |
-| `get_card_details` | Card details, text, price, legality, image URL, artist, Scryfall URL |
-| `recommend_cards` | Category recommendations for a deck plan |
-| `build_deck` | Practical deck shell and decklist |
-| `analyze_deck` | Light validation of an existing decklist |
-| `find_tournament_decks` | Tournament page snippets and citation URLs |
-| `deck_wizard` | Interactive questions for colors, keywords, playstyle, then build |
-| `suggest_budget_alternatives` | Cheaper substitutes for expensive cards with estimated savings |
-| `save_deck` | Save a personal deck |
-| `list_decks` | List saved decks |
-| `get_deck` | Fetch a saved deck |
-| `update_deck` | Edit name, notes, list; add/remove cards |
-| `delete_deck` | Delete a saved deck |
+| `search_cards` | Search Scryfall by text, format, colors, and mechanics |
+| `get_card_details` | Resolve a card and return rules text, legality, prices, and an image URL |
+| `recommend_cards` | Suggest cards for a deck plan by category |
+| `build_deck` | Build a deck around a format, colors, strategy, and budget |
+| `analyze_deck` | Check card counts, name resolution, legality, and singleton rules |
+| `find_tournament_decks` | Return tournament references and available excerpts |
+| `deck_wizard` | Ask for missing deck preferences and build from the answers |
+| `suggest_budget_alternatives` | Recommend cheaper substitutes and estimate savings |
 
-### Deck wizard usage
+Personal deck tools are available over stdio and through independent OAuth with the `DECKS` KV binding. These are `save_deck`, `list_decks`, `get_deck`, `update_deck`, and `delete_deck`. Portal connections share a service identity and expose the eight tools above.
 
-`deck_wizard` is stateless. With no args it returns `questions` for missing settings (format, colors, playstyle, etc.). The client merges user answers into the returned `state` and calls again. When required fields are set, it builds a deck. With `format` and `colors` present you can pass `finalize: true` to build immediately.
-
-### Personal deck edit example
+**Look up a Japanese printing** with `get_card_details`. Localized names are accepted, and `lang` requests a preferred printing when available. For images, use `imageVersion` and `face`.
 
 ```json
-{
-  "id": "<id from get_deck or list_decks>",
-  "addCards": ["2 Lightning Bolt"],
-  "removeCards": ["Shock"]
-}
+{ "name": "太陽の指輪", "lang": "ja", "imageVersion": "large" }
 ```
 
-### Card images
-
-`search_cards`, `recommend_cards`, `build_deck`, and `get_card_details` return `image_uris` already embedded in Scryfall card JSON, so no extra [image-format](https://scryfall.com/docs/api) request is needed. `get_card_details` accepts the same `version` (`small` / `normal` / `large` / `png` / `art_crop` / `border_crop`, default `large`) and `face` (`front` / `back`) as that endpoint. Requesting a back face on a single-faced card returns a Scryfall-style 422 message. `artist` is always included so `art_crop` UIs can credit the illustrator (Scryfall image guidelines).
-
-### Multilingual support
-
-Card I/O follows [Scryfall Languages](https://scryfall.com/docs/api/languages).
-
-- **Input**: English Oracle names and localized printed names (e.g. `太陽の指輪`, `Contresort`) resolve via `get_card_details`, `analyze_deck`, `build_deck` commander/mustInclude, and `suggest_budget_alternatives`
-- **Output**: Optional `lang` (Scryfall code) prefers that language’s print and returns `printedName` / `printedTypeLine` / `printedText` / `lang` plus that print’s image URL
-- **`name` field**: Always the English Oracle name. Decklist strings are normalized to English Oracle names
-- **Codes**: `en` `es` `fr` `de` `it` `pt` `ja` `ko` `ru` `zhs` `zht` `he` `la` `grc` `ar` `sa` `ph` `qya` `dw`
-- **Default**: English Oracle print when `lang` is omitted
-- **Missing language print**: Falls back to a resolved print without error; printed fields may be omitted
-- **Limits**: Scryfall `/cards/autocomplete` is English-only, so this server does not offer multilingual autocomplete. Oracle text is always English (rules)
-
-Example: details by Japanese printed name.
-
-```json
-{
-  "name": "太陽の指輪",
-  "lang": "ja"
-}
-```
-
-Result: `name` is `Sol Ring`, `printedName` is `太陽の指輪`, image from the Japanese print.
-
-English name with Japanese print:
-
-```json
-{
-  "name": "Sol Ring",
-  "lang": "ja"
-}
-```
-
-The same `lang` is accepted on `search_cards`, `recommend_cards`, `build_deck`, `analyze_deck`, `suggest_budget_alternatives`, and `deck_wizard` (`state.lang`).
-
-## Usage examples
-
-```json
-{
-  "format": "pioneer",
-  "colors": ["B", "R"],
-  "strategy": "Rakdos sacrifice",
-  "mechanics": ["sacrifice", "graveyard"],
-  "budget": "mid",
-  "powerLevel": "competitive",
-  "includeSideboard": true
-}
-```
-
-Commander example:
+**Build a Commander deck** with `build_deck`.
 
 ```json
 {
@@ -158,24 +143,16 @@ Commander example:
 }
 ```
 
-## Scryfall API guideline compliance
+For a guided build, call `deck_wizard` with `{}`, merge the user's answers into the returned `state`, and call it again. Once `format` and `colors` are available, `finalize: true` requests a deck immediately.
 
-This server follows the [Scryfall API documentation](https://scryfall.com/docs/api).
+## Development and data sources
 
-- **Required headers**: Every Scryfall request sends an app-specific `User-Agent` (versioned in `src/config.ts`) and `Accept: application/json`
-- **Rate limits**: Per [official rate limits](https://scryfall.com/docs/api/rate-limits), `TieredRateLimiter` in `src/services/scryfall.ts` serializes by path tier: `/cards/search`, `/cards/named`, `/cards/random`, `/cards/collection` at 2 req/s (500 ms); bulk-data manifests at 10 req/min (10,000 ms); others (e.g. autocomplete) at 10 req/s (100 ms). On HTTP 429 (documented 30s block), it honors `Retry-After` or exponential backoff from 1s up to 30s
-- **Caching**: Responses are cached in memory for 24 hours per Scryfall guidance (`/cards/random` excluded)
-- **Errors**: [Error objects](https://scryfall.com/docs/api/errors) (`object`, `code`, `status`, `details`, `warnings`) are parsed into `ScryfallError` without ad-hoc string chopping
-- **Bulk name lookups**: Scryfall recommends bulk data for high-volume name/price work. This server only resolves names for single-deck analysis/alternatives, so it uses sequential `/cards/named` with caps (`analyze_deck` 120 cards; budget alternatives top 10 expensive cards). No login; all users share the same cache and rate limiter
-- **Image format**: `version` / `face` match [Request Formats](https://scryfall.com/docs/api) via embedded `image_uris` (no second request). Back face on a non-DFC returns a 422-style error
-- **Image usage**: Image URLs are returned as-is (no crop, watermark strip, or custom logos). Responses that include `art_crop` also include `artist`
-- **CORS / CSP**: Scryfall [CORS/CSP](https://scryfall.com/docs/api) apply to browser JS calling Scryfall directly. This server uses server-side `fetch`. Browser MCP clients need a same-origin or configured HTTPS origin.
-- **No paywall**: All tools work without login
-- **Languages**: Uses [Languages](https://scryfall.com/docs/api/languages) and [search `lang:`](https://scryfall.com/docs/syntax) for printed fields; Oracle names stay English for identity (e.g. ban lists)
-- **Value-add**: Deck building, analysis, and recommendations—not a bare Scryfall mirror
+```bash
+npm test
+npm run build
+npx wrangler deploy --config wrangler.oss.jsonc --dry-run
+```
 
-## Sources and notes
+Card lookups use Scryfall with timeouts, request limits, and caching. Workers coordinate outgoing Scryfall requests through a Durable Object and apply request and tool rate limits. Tournament references come from MTGDecks, MTGGoldfish, and MTGTop8. Generated lists are starting points. Check current bans and tournament rules before playing. [Scryfall API](https://scryfall.com/docs/api)
 
-- Card data, image URLs, prices, and legality come from the Scryfall API.
-- Tournament references return public page URLs and available snippets from MTGDecks, MTGGoldfish, and MTGTop8.
-- Generated lists are starting points. Before events, check the latest bans, event rules, and local metagame.
+[License](LICENSE)
