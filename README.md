@@ -54,9 +54,11 @@ npm run dev:worker
 
 The MCP endpoint is `http://127.0.0.1:8787/mcp`. You can verify with [MCP Inspector](https://github.com/modelcontextprotocol/inspector) or Streamable HTTP `curl` requests.
 
-### Deployment and ChatGPT
+### Production and independent deployments
 
-The production URL is `https://mtg-mcp.nemonet.work/mcp`. Follow the [Workers OAuth rollout guide](docs/worker-rollout.md) to configure the owner account, verify a ChatGPT OAuth connection at `/mcp/oauth`, then require OAuth at the production endpoint. Stdio deck storage remains under `~/.mtg-deckbuild-mcp/decks/`. The optional Worker deck storage is available only to authenticated users. Browser MCP clients can send an allowlisted Origin. Server-to-server clients may omit it.
+For this project's production deployment, ChatGPT connects to the Cloudflare MCP Server Portal at `https://mcp.nemonet.work/mcp`. Cloudflare Access authenticates users at the Portal and a dedicated Access Service Token authenticates the upstream Worker. The rollout guide covers the pilot route and how to keep the existing connection available until the Portal is verified. [Production Portal rollout](docs/worker-portal.md)
+
+For an independent Worker, start with `wrangler.oss.jsonc`. The Worker-hosted OAuth provider is available as an option. Stdio deck storage remains at `~/.mtg-deckbuild-mcp/decks/`. [OSS Worker deployment and OAuth](docs/worker-rollout.md)
 
 ## Public tools
 

@@ -2,6 +2,7 @@ import { BodyTooLarge, readBody } from "../services/http.js";
 
 export const AUTH_SCOPE = "mcp:use";
 export const MCP_PATH = "/mcp";
+export const PORTAL_PATH = "/mcp/portal";
 export const STAGED_PATH = "/mcp/oauth";
 export const AUTH_PATH = "/oauth/authorize";
 export const TOKEN_PATH = "/oauth/token";
@@ -17,6 +18,11 @@ export const HEAVY_TOOLS = new Set([
 export interface Env {
   DECKS?: KVNamespace;
   OAUTH_KV?: KVNamespace;
+  MCP_PORTAL_MODE?: "off" | "staged" | "enforced";
+  PORTAL_UPSTREAM_ORIGIN?: string;
+  PORTAL_ACCESS_ISSUER?: string;
+  PORTAL_ACCESS_AUDIENCE?: string;
+  PORTAL_ACCESS_CLIENT_IDS?: string;
   OAUTH_MODE?: "legacy" | "staged" | "enforced";
   OAUTH_ORIGIN?: string;
   OAUTH_GRANT_EPOCH?: string;

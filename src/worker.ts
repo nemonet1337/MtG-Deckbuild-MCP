@@ -5,8 +5,9 @@ import { BodyTooLarge } from "./services/http.js";
 import { KVDeckStore } from "./services/kvDeckStore.js";
 import { ScryfallTransport } from "./services/scryfall.js";
 import { handleOAuth, oauthConfig } from "./worker/oauth.js";
+import { authenticatePortal } from "./worker/portal.js";
 import {
-  AS_METADATA, AUTH_PATH, Env, HEAVY_TOOLS, MCP_PATH, REGISTRATION_PATH, RESOURCE_METADATA,
+  AS_METADATA, AUTH_PATH, Env, HEAVY_TOOLS, MCP_PATH, PORTAL_PATH, REGISTRATION_PATH, RESOURCE_METADATA,
   STAGED_PATH, TOKEN_PATH, boundedBody, digest, limited, mediaType, originAllowed, secureResponse
 } from "./worker/security.js";
 
@@ -19,7 +20,7 @@ const OAUTH_PATHS = new Set([AS_METADATA, AUTH_PATH, TOKEN_PATH, REGISTRATION_PA
   RESOURCE_METADATA, RESOURCE_METADATA + MCP_PATH, RESOURCE_METADATA + STAGED_PATH]);
 
 function corsMethods(path: string): string | undefined {
-  if ([MCP_PATH, STAGED_PATH, TOKEN_PATH, REGISTRATION_PATH].includes(path)) return MCP_ALLOW;
+  if ([MCP_PATH, STAGED_PATH, PORTAL_PATH, TOKEN_PATH, REGISTRATION_PATH].includes(path)) return MCP_ALLOW;
   if (OAUTH_PATHS.has(path) && path !== AUTH_PATH) return METADATA_ALLOW;
   return undefined;
 }
@@ -48,7 +49,12 @@ function scryfallTransport(env: Env, ctx: ExecutionContext, origin: string): Scr
   };
 }
 
-async function handleMcp(request: Request, env: Env, ctx: ExecutionContext, owner?: string): Promise<Response> {
+interface McpPrincipal {
+  key: string;
+  deckOwner?: string;
+}
+
+async function handleMcp(request: Request, env: Env, ctx: ExecutionContext, principal?: McpPrincipal): Promise<Response> {
   if (request.method !== "POST") {
     return new Response(null, { status: 405, headers: { Allow: MCP_ALLOW } });
   }
@@ -60,8 +66,8 @@ async function handleMcp(request: Request, env: Env, ctx: ExecutionContext, owne
     return rpcError(400, -32600, "Unsupported MCP protocol version");
   }
 
-  const key = owner ?? await digest(request.headers.get("CF-Connecting-IP") ?? "unknown");
-  const quota = owner ? env.USER_LIMIT : env.PUBLIC_LIMIT;
+  const key = principal?.key ?? await digest(request.headers.get("CF-Connecting-IP") ?? "unknown");
+  const quota = principal ? env.USER_LIMIT : env.PUBLIC_LIMIT;
   if (!(await quota.limit({ key: `mcp:${key}` })).success) return limited();
 
   const body = await boundedBody(request, MAX_MCP_BODY);
@@ -82,8 +88,8 @@ async function handleMcp(request: Request, env: Env, ctx: ExecutionContext, owne
 
   const url = new URL(request.url);
   const server = createServer({
-    deckStore: owner && env.DECKS ? new KVDeckStore(env.DECKS) : null,
-    deckOwner: owner,
+    deckStore: principal?.deckOwner && env.DECKS ? new KVDeckStore(env.DECKS) : null,
+    deckOwner: principal?.deckOwner,
     scryfallTransport: scryfallTransport(env, ctx, url.origin)
   });
   const transport = new WorkerTransport({ enableJsonResponse: true });
@@ -101,7 +107,7 @@ async function handleMcp(request: Request, env: Env, ctx: ExecutionContext, owne
 async function route(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
-  const mcp = path === MCP_PATH || path === STAGED_PATH;
+  const mcp = path === MCP_PATH || path === STAGED_PATH || path === PORTAL_PATH;
   if (path === "/") {
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } });
@@ -111,6 +117,17 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   }
   if (!mcp && !OAUTH_PATHS.has(path)) return new Response("Not found", { status: 404 });
   if (mcp && url.search) return new Response("Unexpected query parameters", { status: 400 });
+
+  const portalMode = env.MCP_PORTAL_MODE ?? "off";
+  if (!["off", "staged", "enforced"].includes(portalMode)) return new Response(null, { status: 503 });
+  if (path === PORTAL_PATH || portalMode === "enforced") {
+    if (portalMode === "off" || (path !== MCP_PATH && path !== PORTAL_PATH)) {
+      return new Response("Not found", { status: 404 });
+    }
+    const service = await authenticatePortal(request, env);
+    if (typeof service !== "string") return service;
+    return handleMcp(request, env, ctx, { key: service });
+  }
 
   const mode = env.OAUTH_MODE ?? "legacy";
   if (mode !== "staged" && mode !== "enforced" && mode !== "legacy") return new Response(null, { status: 503 });
@@ -131,7 +148,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   const config = oauthConfig(env);
   if (!config) return new Response("OAuth is unavailable", { status: 503 });
   if (request.method === "OPTIONS" && allow && url.origin === config.issuer) return preflight();
-  return handleOAuth(request, env, ctx, config, handleMcp);
+  return handleOAuth(request, env, ctx, config, (req, bindings, execution, owner) =>
+    handleMcp(req, bindings, execution, { key: owner, deckOwner: owner })
+  );
 }
 
 export default {
