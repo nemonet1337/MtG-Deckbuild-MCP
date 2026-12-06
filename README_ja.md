@@ -1,150 +1,135 @@
 # MtG-Deckbuild-MCP
 
-> English: [README.md](./README.md)
+[English](README.md)
 
-Scryfall API に接続し、AI モデルが Magic: The Gathering の実践的なデッキ構築を行えるようにする MCP サーバーです。
+Scryfall のカードデータを使い、Magic: The Gathering のデッキを構築・分析する MCP サーバーです。日本語のカード名での検索、フォーマットや予算に合わせた提案、既存デッキリストの分析ができます。リポジトリをフォークして、手元の端末や自分の Cloudflare アカウントで運用できます。
 
-## 機能
+## 起動方法を選ぶ
 
-- Scryfall のカード検索、曖昧カード名解決、フォーマット別リーガリティ確認
-- フォーマット、色、ギミック、予算、パワーレベルを考慮したカード提案
-- Commander / Brawl / Oathbreaker のシングルトン構築と 60 枚構築の基本構造に対応
-- 土地、ランプ、ドロー、除去、シナジー、勝ち筋、サイドボードをカテゴリ分けして提案
-- MTGDecks、MTGGoldfish、MTGTop8 の大会結果ページを出典として返す参照ツール
-- 既存デッキリストの枚数、カード解決、リーガリティ、シングルトン問題の簡易分析
-- 対話形式でカラー・キーワード能力・プレイスタイルを聞き取りながら最適デッキを提案するウィザード
-- 既存デッキ中の高価カードに対する廉価な代替候補の提案(概算節約額付き)
-- マイデッキの保存・一覧・取得・編集・削除(Workers KV / ローカル JSON ファイル、ログイン不要)
+| 構成 | MCP クライアントの接続先 | 用途 |
+| --- | --- | --- |
+| [Node.js でローカル起動・セルフホスト](#nodejs-と-stdio-で起動) | stdio で起動する `node` プロセス | デスクトップの MCP クライアント、個人デッキの JSON 保存 |
+| [自分の Cloudflare Worker](#自分の-cloudflare-アカウントにデプロイ) | Worker の HTTPS `/mcp` | リモートクライアントからの直接接続。Worker 内蔵 OAuth を選択可能 |
+| [自分の Cloudflare MCP Server Portal](#自分の-cloudflare-mcp-server-portal-に接続) | Portal の HTTPS `/mcp` | 利用者は Cloudflare Access、Portal から Worker へは専用 Service Token で認証 |
 
-## セットアップ
+Node.js 版は stdio で通信します。このリポジトリの Streamable HTTP サーバーは Cloudflare Workers 上で動作します。
+
+## フォークとインストール
+
+GitHub でこのリポジトリをフォークし、`YOUR_GITHUB_USER` をフォーク先の所有者名に置き換えます。CI では Node.js `24.22.1` と npm `10.9.2` を使っています。
 
 ```bash
-npm install
+git clone https://github.com/YOUR_GITHUB_USER/MtG-Deckbuild-MCP.git
+cd MtG-Deckbuild-MCP
+npm ci
+```
+
+## Node.js と stdio で起動
+
+```bash
 npm run build
 ```
 
-## MCP クライアント設定例
+MCP クライアントの stdio 設定に追加します。MCP プロセスを起動するマシン上での、ビルド成果物への絶対パスを指定してください。
 
 ```json
 {
   "mcpServers": {
     "mtg-deckbuild": {
       "command": "node",
-      "args": ["C:/github/MtG-Deckbuild-MCP/dist/index.js"]
+      "args": ["/path/to/MtG-Deckbuild-MCP/dist/index.js"]
     }
   }
 }
 ```
 
-開発中は以下でも起動できます。
+プロセスはクライアントが起動します。`node` が見つからない場合は、Node.js 実行ファイルの絶対パスを指定します。デッキは、起動ユーザーのホームディレクトリ配下の `~/.mtg-deckbuild-mcp/decks/` に保存されます。
+
+## 自分の Cloudflare アカウントにデプロイ
+
+[`wrangler.oss.jsonc`](wrangler.oss.jsonc) を使います。フォーク先の Cloudflare Builds で実行する場合も、Wrangler に `--config wrangler.oss.jsonc` を渡してください。
+
+1. `name` に自分の Worker 名を設定し、3つのレート制限バインディングにアカウント内で未使用の異なる `namespace_id` を指定します。
+2. 公開デプロイでは、管理しているゾーンのホスト名を `routes` に追加します。`SCRYFALL` の Durable Object バインディングとマイグレーションも使用します。
+
+   ```json
+   {
+     "routes": [
+       { "pattern": "mtg-mcp.example.com", "custom_domain": true }
+     ]
+   }
+   ```
+
+3. エンドポイントを公開する前に認証方式を決めます。直接接続で内蔵 OAuth を使う場合は、[独立 OAuth の手順](docs/worker-rollout.md)に沿って Access アプリ、OAuth 用 KV、コールバック URL、Workers Secrets を設定します。新規で公開する場合は、デプロイ前に `OAUTH_MODE=enforced` を指定します。Portal を使う場合は[次の Portal 手順](#自分の-cloudflare-mcp-server-portal-に接続)へ進みます。テンプレートの初期値 `OAUTH_MODE=legacy` では `/mcp` に認証なしで接続できるため、ローカル開発や管理下での段階移行に使います。
+4. 自分の Cloudflare アカウントにログインし、設定を検証してデプロイします。
+
+   ```bash
+   npx wrangler login
+   npm run build
+   npx wrangler deploy --config wrangler.oss.jsonc --dry-run
+   npx wrangler deploy --config wrangler.oss.jsonc
+   ```
+
+直接接続では、Streamable HTTP 対応クライアントに自分の Worker URL（例 `https://mtg-mcp.example.com/mcp`）を登録します。独立 OAuth の段階移行中は `/mcp/oauth` で認証付き接続を試せます。任意の `DECKS` KV バインディングを設定すると、独立 OAuth 経路で個人デッキを保存できます。
+
+### Worker をローカルで確認する
+
+OSS 向け設定で起動します。legacy モードでは、別のターミナルで以下を実行すると MCP の初期化結果が返ります。
 
 ```bash
-npm run dev
+npx wrangler dev --config wrangler.oss.jsonc
 ```
-
-## Cloudflare Workers へのリモートデプロイ
-
-stdio 版とは別に、Cloudflare Workers 上でリモート MCP サーバー(Streamable HTTP、`/mcp` エンドポイント)としても動作します。ツール定義は `src/server.ts` の `createServer()` に共通化されており、stdio(`src/index.ts`)と Workers(`src/worker.ts`)の両エントリから利用されます。
-
-### ローカル確認
 
 ```bash
-npm run dev:worker
+curl -fsS http://127.0.0.1:8787/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"local-check","version":"1"}}}'
 ```
 
-`http://127.0.0.1:8787/mcp` が MCP エンドポイントになります。[MCP Inspector](https://github.com/modelcontextprotocol/inspector) や `curl` の Streamable HTTP リクエストで動作確認できます。
+## 自分の Cloudflare MCP Server Portal に接続
 
-### 本番運用と OSS 向けデプロイ
+自分のアカウントに Portal 用と上流 Worker 用のホスト名を用意します。以下では `mcp.example.com` と `mtg-mcp.example.com` を使います。利用者は Portal にログインし、Portal は専用 Access Service Token で Worker に接続します。
 
-本番の ChatGPT 接続先は Cloudflare MCP Server Portal の `https://mcp.nemonet.work/mcp` です。Portal の利用者は Cloudflare Access、上流 Worker は専用の Access Service Token で認証します。Portal の実接続を確認するまでは、既存コネクタを維持します。 [本番 Portal の移行手順](docs/worker-portal.md)
+1. 上流パス用の Access アプリを用意し、Portal 専用の Service Token を許可する **Service Auth** ポリシーを設定します。新規運用では `/mcp` を保護します。既に直接接続がある場合は、試験中は `/mcp/portal` だけを保護します。
+2. 自分のアカウントの値を `wrangler.oss.jsonc` の `vars` に追加します。
 
-独立運用では `wrangler.oss.jsonc` を出発点にし、必要に応じて Worker 内蔵の OAuth を有効にできます。stdio のデッキは従来どおり `~/.mtg-deckbuild-mcp/decks/` に保存します。 [OSS 向けデプロイと OAuth](docs/worker-rollout.md)
+   | 変数 | 値 |
+   | --- | --- |
+   | `MCP_PORTAL_MODE` | Portal 専用で新規運用する場合は `enforced`。既存の `/mcp` を残して試す場合は `staged`。 |
+   | `PORTAL_UPSTREAM_ORIGIN` | 自分の Worker のオリジン。例 `https://mtg-mcp.example.com`。末尾スラッシュは省略。 |
+   | `PORTAL_ACCESS_ISSUER` | 自分の Access チームのオリジン。例 `https://your-team.cloudflareaccess.com`。 |
+   | `PORTAL_ACCESS_AUDIENCE` | **上流側 Access アプリ**の AUD タグ |
+   | `PORTAL_ACCESS_CLIENT_IDS` | 許可する Access Service Token の Client ID。ローテーション時は複数 ID をカンマ区切りで指定可能。 |
 
-## 公開ツール
+3. Worker をデプロイし、Cloudflare に上流 MCP サーバーを登録します。URL は enforced なら `https://mtg-mcp.example.com/mcp`、staged なら `https://mtg-mcp.example.com/mcp/portal` です。API で登録する場合、認証方式 `bearer` のカスタムヘッダーとして `CF-Access-Client-Id` と `CF-Access-Client-Secret` を設定できます。Secret は Portal の上流認証情報として管理します。 [Cloudflare の上流認証 API](https://developers.cloudflare.com/api/resources/zero_trust/subresources/access/subresources/ai_controls/subresources/mcp/subresources/servers/methods/create/)
+4. Portal に上流サーバーを追加し、Portal とサーバーの Allow ポリシーで利用者を許可します。上流の表示が **Ready** になったら、MCP クライアントから `https://mcp.example.com/mcp` に接続し、Access にログインします。ツール一覧を取得し、`get_card_details` に `{"name":"Sol Ring"}` を渡して取得できることを確認します。 [Cloudflare MCP Server Portals](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/mcp-portals/)
+5. 既存接続の移行では、試験成功まで直接接続を維持します。成功したら上流 Access アプリに同じ AUD で `/mcp` を追加し、`enforced` に切り替え、Portal の上流 URL も `/mcp` に変更します。直接接続に戻す場合は、Worker のモードと `/mcp` に適用される Access ポリシーの両方を元に戻します。
 
-| Tool | 用途 |
+Worker は Access の署名付きアプリケーション JWT を検証し、発行元、上流アプリの audience、有効期限、許可された Service Token の Client ID を確認します。Portal モードの利用者認証は Cloudflare Access が担当し、Worker 内蔵の OAuth Provider、OAuth KV、コールバック URI の設定なしで動作します。 [Access アプリケーショントークンの仕様](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/application-token/)
+
+## ツールと使用例
+
+| ツール | 用途 |
 | --- | --- |
-| `search_cards` | Scryfall 構文、フォーマット、色、ギミックでカード検索(画像 URL・アーティスト名を含む) |
-| `get_card_details` | カード詳細、テキスト、価格、リーガリティ、画像 URL、アーティスト、Scryfall URL を取得 |
-| `recommend_cards` | デッキ方針に合うカードをカテゴリ別に提案 |
-| `build_deck` | 実践用のデッキシェルとデッキリストを生成 |
-| `analyze_deck` | 既存デッキリストを簡易検証 |
-| `find_tournament_decks` | 大会結果ページの引用スニペットと出典 URL を取得 |
-| `deck_wizard` | 対話形式でカラー・キーワード能力・プレイスタイル等を聞き取り、最適デッキを構築 |
-| `suggest_budget_alternatives` | デッキ中の高価カードを検出し、廉価な代替候補と概算節約額を提示 |
-| `save_deck` | マイデッキを保存 |
-| `list_decks` | 保存済みデッキの一覧 |
-| `get_deck` | 保存済みデッキの取得 |
-| `update_deck` | デッキ名・メモ・リストの編集、カードの追加/削除 |
-| `delete_deck` | 保存済みデッキの削除 |
+| `search_cards` | Scryfall のテキスト、フォーマット、色、ギミックでカードを検索 |
+| `get_card_details` | カード名を解決し、ルールテキスト・リーガリティ・価格・画像 URL を取得 |
+| `recommend_cards` | デッキ方針に応じたカードをカテゴリ別に提案 |
+| `build_deck` | フォーマット、色、戦略、予算に合わせてデッキを構築 |
+| `analyze_deck` | 枚数、カード名の解決、リーガリティ、シングルトンを確認 |
+| `find_tournament_decks` | 大会結果の出典と取得できた抜粋を返す |
+| `deck_wizard` | 不足している希望条件を質問し、回答をもとにデッキを構築 |
+| `suggest_budget_alternatives` | 安価な代替候補と概算節約額を提案 |
 
-### デッキウィザードの使い方
+stdio と、`DECKS` KV をバインドした独立 OAuth では、`save_deck`、`list_decks`、`get_deck`、`update_deck`、`delete_deck` も利用できます。Portal 経由ではサービス主体を共有し、上表の8ツールを公開します。
 
-`deck_wizard` はステートレスな対話ツールです。引数なしで呼び出すと不足している設定(フォーマット、カラー、プレイスタイルなど)への質問が `questions` として返ります。クライアント(AI)はユーザーの回答を返却された `state` にマージして再度呼び出します。必須項目が揃うとデッキが構築されます。`format` と `colors` が揃っていれば `finalize: true` で即座に構築することもできます。
-
-### マイデッキの編集例
+**日本語版のカードを取得する**には `get_card_details` を使います。翻訳されたカード名でも検索でき、`lang` で希望する印刷言語を指定できます。画像サイズや面の指定には `imageVersion` と `face` を使います。
 
 ```json
-{
-  "id": "<get_deck や list_decks で取得した id>",
-  "addCards": ["2 Lightning Bolt"],
-  "removeCards": ["Shock"]
-}
+{ "name": "太陽の指輪", "lang": "ja", "imageVersion": "large" }
 ```
 
-### カード画像の取得
-
-`search_cards`・`recommend_cards`・`build_deck`・`get_card_details` はいずれも Scryfall のカード JSON に埋め込まれている `image_uris` をそのまま返すため、[画像専用エンドポイント(`format=image`)](https://scryfall.com/docs/api)への追加リクエストは不要です。`get_card_details` は同エンドポイントと同じ `version`(`small`/`normal`/`large`/`png`/`art_crop`/`border_crop`、既定は `large`)と `face`(`front`/`back`)パラメータを受け付け、両面カードで裏面が存在しない場合は Scryfall の 422 相当のエラーメッセージを返します。`artist` も併せて返すため、`art_crop` を単独で表示する場合でもアーティスト名を同じ画面内に出せます(Scryfall の画像利用ガイドラインが要求する表示要件)。
-
-### 多言語対応
-
-[Scryfall Languages](https://scryfall.com/docs/api/languages) に従い、カードの入出力を多言語で扱えます。
-
-- **入力**: 英語 Oracle 名に加え、印刷名(例: `太陽の指輪`、`Contresort`)でもカード解決できます。`get_card_details`・`analyze_deck`・`build_deck` の commander/mustInclude・`suggest_budget_alternatives` が対象です
-- **出力**: 任意の `lang` パラメータ(Scryfall コード)で当該言語の印刷を優先し、`printedName` / `printedTypeLine` / `printedText` / `lang` と、その印刷の画像 URL を返します
-- **`name` フィールド**: 常に英語 Oracle 名です(ルール上の正式名)。デッキリスト文字列(`decklist`)も英語 Oracle 名で正規化します
-- **対応コード**: `en` `es` `fr` `de` `it` `pt` `ja` `ko` `ru` `zhs` `zht` `he` `la` `grc` `ar` `sa` `ph` `qya` `dw`
-- **未指定時**: 従来どおり英語 Oracle 印刷
-- **希望言語の印刷が無い場合**: エラーにせず、解決できた印刷を返し `printedName` 等は省略します
-- **制約**: Scryfall の `/cards/autocomplete` は英語名のみのため、本サーバーでも多言語オートコンプリートは提供しません。Oracle テキストは常に英語です(ゲームルール準拠)
-
-例: 日本語印刷名で詳細を取得する。
-
-```json
-{
-  "name": "太陽の指輪",
-  "lang": "ja"
-}
-```
-
-返却例の要点: `name` は `Sol Ring`、`printedName` は `太陽の指輪`、画像は日本語印刷の `image_uris`。
-
-英語名から日本語印刷を取る場合。
-
-```json
-{
-  "name": "Sol Ring",
-  "lang": "ja"
-}
-```
-
-`search_cards` / `recommend_cards` / `build_deck` / `analyze_deck` / `suggest_budget_alternatives` / `deck_wizard`(state.lang) も同じ `lang` を受け付けます。
-
-## 使用例
-
-```json
-{
-  "format": "pioneer",
-  "colors": ["B", "R"],
-  "strategy": "Rakdos sacrifice",
-  "mechanics": ["sacrifice", "graveyard"],
-  "budget": "mid",
-  "powerLevel": "competitive",
-  "includeSideboard": true
-}
-```
-
-Commander の例です。
+**統率者デッキを構築する**には `build_deck` を使います。
 
 ```json
 {
@@ -158,24 +143,16 @@ Commander の例です。
 }
 ```
 
-## Scryfall API ガイドライン準拠
+対話形式で構築する場合は `deck_wizard` に `{}` を渡し、返された `state` に回答を反映して再度呼び出します。`format` と `colors` が揃ったら、`finalize: true` ですぐに構築を依頼できます。
 
-本サーバーは [Scryfall API ドキュメント](https://scryfall.com/docs/api)の規約に従って実装されています。
+## 開発とデータの出典
 
-- **必須ヘッダー**: すべての Scryfall リクエストにアプリケーション固有の `User-Agent`(`src/config.ts` で一元管理、バージョン付き)と `Accept: application/json` を送信します
-- **レート制限**: [公式ガイドライン](https://scryfall.com/docs/api/rate-limits)が定めるエンドポイント別の上限に従い、`src/services/scryfall.ts` の `TieredRateLimiter` がパス名から自動判定した区分ごとに直列化します。`/cards/search`・`/cards/named`・`/cards/random`・`/cards/collection` は 2 req/秒(500ms間隔)、bulk data の manifest 系は 10 req/分(10,000ms間隔)、それ以外(autocomplete など)は 10 req/秒(100ms間隔)です。HTTP 429(30 秒間ブロックされる旨が明記されています)を受信した場合は `Retry-After` ヘッダーを尊重しつつ、なければ 1 秒から最大 30 秒まで倍加する指数バックオフで再試行します
-- **キャッシュ**: 公式ガイドラインが推奨する「最低 24 時間のキャッシュ」に従い、レスポンスを 24 時間インメモリキャッシュします(`/cards/random` は結果が意味を持たなくなるため対象外)
-- **エラーハンドリング**: [Error オブジェクト仕様](https://scryfall.com/docs/api/errors)(`{ object: "error", code, status, details, warnings }`)をそのままパースし、`ScryfallError` として `code`/`details`/`warnings` を呼び出し元に伝播します。生のレスポンス文字列を切り詰めて例外化する独自実装はしていません
-- **大量カード名解決**: 公式ガイドラインは「カード名・価格を大量かつ高速に引く場合は bulk data を使うこと」を求めています。本サーバーは個別デッキの分析・代替案提案という用途に限定されるため `/cards/named` の逐次呼び出しで十分と判断し、1 回の呼び出しで解決するカード枚数に上限(`analyze_deck` は 120 枚、`suggest_budget_alternatives` は高額カード最大 10 枚)を設けています。ログイン不要のツールなので、すべてのユーザーが同じキャッシュ・レート制御を共有します
-- **画像フォーマット**: [Request Formats](https://scryfall.com/docs/api)が定める `image` 形式(`version`: small/normal/large/png/art_crop/border_crop、`face`: front/back)は、通常の JSON レスポンスに埋め込まれた `image_uris` から同等の URL を組み立てて返すため、別リクエストは発行しません。裏面画像を明示的に要求されたが両面カードでない場合は Scryfall の 422 相当のエラーを返します
-- **画像利用ガイドライン**: カード画像は Scryfall から取得した URL をそのまま返すのみで、加工・クロップ・著作権表示の除去・自前のロゴ付与は一切行いません。`art_crop` を単独で提示する画面では `artist` フィールドを同じレスポンス内に含め、アーティスト名を確認できるようにしています
-- **CORS / CSP**: [CORS and CSP](https://scryfall.com/docs/api) の要件はブラウザ上の client-side JavaScript から直接 Scryfall を呼ぶ場合に適用されます。本サーバーはサーバーサイドの `fetch` のみで Scryfall を呼び出すため対象外ですが、本サーバー自体のエンドポイント(`/mcp`)は逆にブラウザ上の MCP クライアントから直接呼ばれる可能性があるため `Access-Control-Allow-Origin` を適切に返しています(詳細は上記デプロイ節参照)
-- **非ペイウォール**: すべてのツールがログイン・認証なしで利用できます
-- **多言語**: [Languages](https://scryfall.com/docs/api/languages) と [検索構文の lang:](https://scryfall.com/docs/syntax) に従い、印刷フィールド(`printed_name` 等)と `lang:` フィルタを利用します。Oracle 名は英語のまま保持し、ゲーム上の同一性判定(ban リスト等)も英語名基準です
-- **付加価値**: 本ソフトウェアは Scryfall データの単純な再配布ではなく、デッキ構築・分析・推奨という付加価値を提供します
+```bash
+npm test
+npm run build
+npx wrangler deploy --config wrangler.oss.jsonc --dry-run
+```
 
-## 出典と注意
+Scryfall への通信にはタイムアウト、リクエスト制限、キャッシュが適用されます。Workers では Durable Object が Scryfall への通信を調整し、リクエストやツールのレート制限も適用されます。大会の参照先は MTGDecks、MTGGoldfish、MTGTop8 です。生成デッキは構築のたたき台です。大会に参加する前に、最新の禁止カードと大会規定を確認してください。 [Scryfall API](https://scryfall.com/docs/api)
 
-- カードデータ、画像 URL、価格、リーガリティは Scryfall API を参照します。
-- 大会結果の参照は MTGDecks、MTGGoldfish、MTGTop8 の公開ページ URL と取得可能なスニペットを返します。
-- 生成されたリストは構築のたたき台です。大会参加前に最新禁止改定、イベント規定、ローカルメタに合わせて調整してください。
+[ライセンス](LICENSE)
