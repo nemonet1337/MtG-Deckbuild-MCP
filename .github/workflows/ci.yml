@@ -4,7 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   typecheck:
@@ -12,9 +14,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24.22.1
           cache: npm
+      - run: npm install --global npm@10.9.2
       - run: npm ci
+      - run: git diff --exit-code -- package.json package-lock.json
+      - run: npm run typecheck
+      - run: npm run typecheck:worker
       - run: npm test
+      - run: npm run build
+      - run: npx --no-install wrangler deploy --dry-run
